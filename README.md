@@ -18,7 +18,7 @@ Presence simulation for Home Assistant: while the house is empty, Lights Simulat
 - **Trigger**: alarm (choose which states count as "away"), every selected person away, or either one, with a delay before the house is considered empty.
 - **Modes**: Off, Auto, Forced.
 - **Evening window**: starts at sunset ± minutes, at a fixed time, or when outdoor light drops below a threshold; ends at an average time ± a random variation drawn each evening; selectable days.
-- **Morning window** (optional): starts at a fixed time; ends at sunrise ± minutes, at a fixed time, or when light rises above a threshold; selectable days.
+- **Morning window** (optional): starts at an average time ± a random variation drawn each morning; ends at sunrise ± minutes, at a fixed time, or when light rises above a threshold; selectable days.
 - **Weighted lights**: a 0–5 weight per light sets how often and how long it is switched on.
 - **Per-light illuminance sensor** (optional): if the room is already lit, skip it and pick another light, switch it on anyway, or run an action (script, scene, automation) instead; optional early switch-off when the room becomes lit.
 - **Optional actions** when the simulator switches a light on or off.
@@ -59,8 +59,8 @@ Everything else is set in the **Lights Simulator** sidebar panel. Every Home Ass
 
 | Tab | Content |
 |---|---|
-| Status | Status, mode, planned or actual start, drawn end time, sunrise and sunset, lit lights with switch-off time, sidebar display, log |
-| Time windows | Evening and morning windows: Sun / Fixed time / Brightness, end and variation, days |
+| Status | Status, mode, planned or actual start, drawn end time, current outdoor brightness (if a time window uses it), sunrise and sunset, lit lights with switch-off time, sidebar display, log |
+| Time windows | Evening and morning windows: Sun / Fixed time / Brightness, average times and variation, days |
 | Lights | One row per light; light form: weight, light sensor, threshold, behavior if the room is lit, actions, coming home at night; Test button |
 | Rhythm | Trigger (alarm, people), on times, pauses, simultaneous lights, light check |
 | Entities | The created entities with their state |

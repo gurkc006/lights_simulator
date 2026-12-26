@@ -80,6 +80,7 @@ class Engine:
         self.active_lights: dict[str, float] = {}
         self.failures: dict[str, float] = {}
         self.ends: dict[str, float] = {}
+        self.morning_offsets: dict[str, int] = {}
         self.lux_evening: dict[str, float] = {}
         self.lux_morning: dict[str, float] = {}
         self.lux_below_since: float | None = None
@@ -128,6 +129,8 @@ class Engine:
             new.get("evening", {}).get("variation"),
         ):
             self._forget_future_ends()
+        if old["morning"].get("variation") != new.get("morning", {}).get("variation"):
+            self._forget_morning_offsets()
         if reload:
             await self._save_now()
             self.hass.async_create_task(self.hass.config_entries.async_reload(self.entry.entry_id))
@@ -140,6 +143,11 @@ class Engine:
         current = self.session_end.timestamp() if self.session_end and self.session_type == "evening" else None
         self.ends = {j: t for j, t in self.ends.items() if t <= now or t == current}
 
+    def _forget_morning_offsets(self) -> None:
+        """After a change of the morning variation, draw again, except for a morning in progress."""
+        today = dt_util.now().date().isoformat() if self.session_type == "morning" else None
+        self.morning_offsets = {j: m for j, m in self.morning_offsets.items() if j == today}
+
     # ---------------------------------------------------------------- startup
 
     async def async_start(self) -> None:
@@ -149,6 +157,7 @@ class Engine:
         self.active_lights = data.get("active_lights", {})
         self.failures = data.get("failures", {})
         self.ends = data.get("ends", {})
+        self.morning_offsets = data.get("morning_offsets", {})
         self.lux_evening = data.get("lux_evening", {})
         self.lux_morning = data.get("lux_morning", {})
         self.lux_below_since = data.get("lux_below_since")
@@ -335,12 +344,12 @@ class Engine:
         morning = r["morning"]
         if morning.get("active") and morning.get("end_mode") == BOUNDARY_LUX and key not in self.lux_morning:
             v = self._lux_value(morning.get("lux_sensor"))
-            start = logic.morning_start(morning, today, tz)
+            start = self.morning_start(today)
             if v is not None and now >= start and v > float(morning.get("lux_threshold", 30)):
                 self.lux_morning[key] = now.timestamp()
 
         limit = (today - timedelta(days=3)).isoformat()
-        for registry in (self.lux_evening, self.lux_morning, self.ends):
+        for registry in (self.lux_evening, self.lux_morning, self.ends, self.morning_offsets):
             for day in [j for j in registry if j < limit]:
                 del registry[day]
 
@@ -361,6 +370,14 @@ class Engine:
             )
             self.ends[key] = end.timestamp()
         return dt_util.as_local(dt_util.utc_from_timestamp(self.ends[key]))
+
+    def morning_start(self, day: date) -> datetime:
+        """Morning start of a day, with the random shift drawn once for that day."""
+        morning = self.settings["morning"]
+        key = day.isoformat()
+        if key not in self.morning_offsets and int(morning.get("variation") or 0) > 0:
+            self.morning_offsets[key] = logic.draw_offset(morning["variation"], self.rng)
+        return logic.morning_start(morning, day, dt_util.get_default_time_zone(), self.morning_offsets.get(key, 0))
 
     def evening_start(self, day: date) -> tuple[datetime | None, str]:
         """Evening start of a day (None if not known yet in brightness mode)."""
@@ -398,7 +415,7 @@ class Engine:
                 return True, end, "evening"
         morning = r["morning"]
         if morning.get("active") and logic.day_selected(morning.get("days"), today):
-            start = logic.morning_start(morning, today, dt_util.get_default_time_zone())
+            start = self.morning_start(today)
             end, _ = self.morning_end(today)
             if end is not None and start <= now < end:
                 return True, end, "morning"
@@ -631,6 +648,7 @@ class Engine:
             "active_lights": self.active_lights,
             "failures": self.failures,
             "ends": self.ends,
+            "morning_offsets": self.morning_offsets,
             "lux_evening": self.lux_evening,
             "lux_morning": self.lux_morning,
             "lux_below_since": self.lux_below_since,
@@ -677,12 +695,28 @@ class Engine:
             return "No start planned"
         moment, morning, lux_text = next_at
         suffix = " " + self.auto_condition() if self.mode == MODE_AUTO else ""
-        today = dt_util.now().date()
-        gap = (moment.date() - today).days
-        day = "" if gap == 0 else ("tomorrow " if gap == 1 else DAY_NAMES[moment.weekday()] + " ")
+        day = self._day_label(moment.date())
         if lux_text:
             return f"Planned {day}{lux_text}{suffix}".replace("  ", " ")
         return f"Planned {day}at {moment.strftime('%H:%M')}{' (morning)' if morning else ''}{suffix}"
+
+    @staticmethod
+    def _day_label(day: date) -> str:
+        """Empty for today, otherwise "tomorrow " or the name of the day."""
+        gap = (day - dt_util.now().date()).days
+        return "" if gap == 0 else ("tomorrow " if gap == 1 else DAY_NAMES[day.weekday()] + " ")
+
+    def next_morning_text(self) -> str | None:
+        """Next drawn morning start, for example "tomorrow 06:52"."""
+        morning = self.settings["morning"]
+        if not morning.get("active"):
+            return None
+        now = dt_util.now()
+        for d in range(8):
+            day = now.date() + timedelta(days=d)
+            if logic.day_selected(morning.get("days"), day) and (start := self.morning_start(day)) > now:
+                return self._day_label(day) + start.strftime("%H:%M")
+        return None
 
     def next_start(self) -> tuple[datetime, bool, str | None] | None:
         """Next session start: (moment, is_morning, text if it depends on brightness)."""
@@ -711,7 +745,7 @@ class Engine:
                 day = now.date() + timedelta(days=d)
                 if not logic.day_selected(morning.get("days"), day):
                     continue
-                start = logic.morning_start(morning, day, tz)
+                start = self.morning_start(day)
                 end, _ = self.morning_end(day)
                 if end is not None and max(start, now) < end:
                     candidates.append((max(start, now), True, None))
@@ -762,6 +796,7 @@ class Engine:
             "state": self.state_text(),
             "start": self.start_text(),
             "end_tonight": evening_end.strftime("%H:%M") if evening_end else None,
+            "next_morning": self.next_morning_text(),
             "next_at": dt_util.as_local(dt_util.utc_from_timestamp(self.next_at)).strftime("%H:%M")
             if self.active and self.next_at else None,
             "sunrise": self.sun_text(SUN_EVENT_SUNRISE),

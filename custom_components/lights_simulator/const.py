@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lights_simulator"
-VERSION = "2026.12.0"
+VERSION = "2026.12.1"
 DEVICE_NAME = "Lights Simulator"
 
 PANEL_URL = "lights-simulator"
@@ -70,6 +70,7 @@ def default_settings() -> dict:
         "morning": {
             "active": False,
             "start": "06:45",
+            "variation": 0,
             "end_mode": BOUNDARY_SUN,
             "sunrise_offset": 0,
             "end_time": "07:45",

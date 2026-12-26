@@ -308,6 +308,23 @@ class LightsSimulatorPanel extends HTMLElement {
 
   // ------------------------------------------------------------ tabs
 
+  // Current outdoor brightness, for each time window that uses brightness as its condition
+  _brightnessRows() {
+    const { evening, morning } = this._data.settings;
+    const row = (label, sensor, condition) => {
+      const raw = this._hass.states[sensor]?.state;
+      const lux = raw == null || raw.trim() === "" ? NaN : Number(raw);
+      const text = !sensor
+        ? "No sensor selected, the sun is used"
+        : !Number.isFinite(lux)
+          ? "Sensor not available, the sun is used"
+          : `${lux < 10 ? Math.round(lux * 10) / 10 : Math.round(lux)} lx`;
+      return `<div class="row"><span class="k">${label}</span><span>${text}${Number.isFinite(lux) ? ` <span class="k">· ${condition}</span>` : ""}</span></div>`;
+    };
+    return (evening.start_mode === "lux" ? row("Brightness (evening)", evening.lux_sensor, `starts below ${esc(evening.lux_threshold)} lx`) : "") +
+      (morning.active && morning.end_mode === "lux" ? row("Brightness (morning)", morning.lux_sensor, `ends above ${esc(morning.lux_threshold)} lx`) : "");
+  }
+
   _statusTab() {
     const i = this._data.snapshot;
     const pill = i.mode === "off" ? "gray" : i.active ? "orange" : "blue";
@@ -327,6 +344,7 @@ class LightsSimulatorPanel extends HTMLElement {
           <div class="row"><span class="k">House empty</span><span>${i.empty ? "Yes" : "No"}</span></div>
           <div class="row"><span class="k">In a time window</span><span>${i.in_window ? "Yes" : "No"}</span></div>
           <div class="row"><span class="k">Start</span><span>${esc(i.start)}</span></div>
+          ${this._brightnessRows()}
           <div class="row"><span class="k">End time drawn for tonight</span><span>${esc(i.end_tonight || "—")}</span></div>
           <div class="row"><span class="k">Next action</span><span>${esc(i.next_at || "—")}</span></div>
           ${failures.length ? `<div class="row"><span class="k">Lights set aside</span><span>${esc(failures.join(", "))}</span></div>` : ""}
@@ -397,10 +415,14 @@ class LightsSimulatorPanel extends HTMLElement {
       </section>
       <section class="card">
         <h2>Morning window</h2>
-        <p class="subtitle">Starts at a fixed time; ends based on the sun, a set time or brightness.</p>
+        <p class="subtitle">Starts at a randomly drawn time; ends based on the sun, a set time or brightness.</p>
         ${this._switch("Enable morning window", "morning", "active", m.active)}
         ${m.active ? `
-          <h3>Start</h3>${this._field("Start time", "morning", "start", "time", m.start)}
+          <h3>Start</h3>
+          ${this._field("Average time", "morning", "start", "time", m.start)}
+          ${this._field("Variation (± min)", "morning", "variation", "number", m.variation)}
+          <div class="row"><span>Next start time drawn</span><strong>${esc(i.next_morning || "—")}</strong></div>
+          ${this._info("If the drawn start is later than the end, that morning is skipped.")}
           <h3>End</h3>${this._segment("morning", "end_mode", BOUNDARIES, m.end_mode, "Morning end")}${end}
           <h3>Days</h3>${this._days("morning", m.days)}` : ""}
       </section>`;

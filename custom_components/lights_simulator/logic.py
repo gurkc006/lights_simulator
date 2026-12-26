@@ -95,9 +95,16 @@ def morning_end(
     return sun, BOUNDARY_SUN
 
 
-def morning_start(cfg: dict, day: date, tz: tzinfo) -> datetime:
-    """Start of the morning window (always a fixed time)."""
-    return at_time(day, cfg.get("start"), tz, "06:45")
+def draw_offset(variation: int, rng: random.Random) -> int:
+    """Random shift in minutes between -variation and +variation."""
+    v = max(0, int(variation or 0))
+    return rng.randint(-v, v) if v else 0
+
+
+def morning_start(cfg: dict, day: date, tz: tzinfo, offset: int = 0) -> datetime:
+    """Start of the morning window: average time shifted by the drawn offset, never before midnight."""
+    start = at_time(day, cfg.get("start"), tz, "06:45") + timedelta(minutes=offset)
+    return max(start, at_time(day, "00:00", tz))
 
 
 def weighted_draw(candidates: list[tuple[str, int]], rng: random.Random) -> str | None:
