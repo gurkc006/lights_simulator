@@ -397,10 +397,14 @@ class LightsSimulatorPanel extends HTMLElement {
       </section>
       <section class="card">
         <h2>Morning window</h2>
-        <p class="subtitle">Starts at a fixed time; ends based on the sun, a set time or brightness.</p>
+        <p class="subtitle">Starts at a randomly drawn time; ends based on the sun, a set time or brightness.</p>
         ${this._switch("Enable morning window", "morning", "active", m.active)}
         ${m.active ? `
-          <h3>Start</h3>${this._field("Start time", "morning", "start", "time", m.start)}
+          <h3>Start</h3>
+          ${this._field("Average time", "morning", "start", "time", m.start)}
+          ${this._field("Variation (± min)", "morning", "variation", "number", m.variation)}
+          <div class="row"><span>Next start time drawn</span><strong>${esc(i.next_morning || "—")}</strong></div>
+          ${this._info("If the drawn start is later than the end, that morning is skipped.")}
           <h3>End</h3>${this._segment("morning", "end_mode", BOUNDARIES, m.end_mode, "Morning end")}${end}
           <h3>Days</h3>${this._days("morning", m.days)}` : ""}
       </section>`;
