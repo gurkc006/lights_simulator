@@ -132,6 +132,7 @@ def default_settings() -> dict:
             "days": [0, 1, 2, 3, 4],
         },
         "rhythm": {
+            "min_simultaneous": 0,
             "max_simultaneous": 2,
             "confirmation_s": 15,
             "cooldown_min": 30,

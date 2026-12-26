@@ -32,7 +32,7 @@ GENERAL_KEYS = {"trigger", "alarm", "away_states", "people", "empty_delay", "sho
 LIGHT_RELOAD_KEYS = ("entity_id", "name", "sensor")
 CLEARABLE = {"alarm", "lux_sensor"}  # settings that can be cleared (None)
 MINIMUMS = {
-    "max_simultaneous": 1,
+    "min_simultaneous": 0, "max_simultaneous": 1,
     "confirmation_s": 1, "cooldown_min": 0, "empty_delay": 0, "lux_duration": 0, "variation": 0,
     "lux_threshold": 0,
 }
@@ -164,6 +164,9 @@ async def ws_settings(hass: HomeAssistant, connection, msg: dict) -> None:
         settings.update(values)
     else:
         settings[msg["section"]].update(values)
+    if settings["rhythm"]["min_simultaneous"] > settings["rhythm"]["max_simultaneous"]:
+        connection.send_error(msg["id"], "invalid", "The minimum number of lights cannot be higher than the maximum")
+        return
     await engine.async_update_settings(settings)
     connection.send_result(msg["id"], _full_state(hass, engine))
 

@@ -696,7 +696,9 @@ class LightsSimulatorPanel extends HTMLElement {
       <section class="card">
         <h2>Rhythm</h2>
         <p class="subtitle">On times and pauses are set per profile in the “Profiles” tab.</p>
+        ${this._field("Minimum lights on at the same time", "rhythm", "min_simultaneous", "number", rhythmCfg.min_simultaneous)}
         ${this._field("Maximum lights on at the same time", "rhythm", "max_simultaneous", "number", rhythmCfg.max_simultaneous)}
+        ${this._info("0 = no minimum. All lights of the simulator that are on count toward the minimum. It can only be kept while enough lights are available: in the period of their profile, responding and in a dark room.")}
       </section>
       <section class="card">
         <h2>Light check</h2>
