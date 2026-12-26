@@ -145,7 +145,7 @@ class Engine:
     async def async_start(self) -> None:
         """Load the saved state and attach the listeners."""
         data = await self.store.async_load() or {}
-        self.mode = data.get("mode", self.entry.data.get("initial_mode", MODE_AUTO))
+        self.mode = data.get("mode", MODE_AUTO)
         self.active_lights = data.get("active_lights", {})
         self.failures = data.get("failures", {})
         self.ends = data.get("ends", {})

@@ -2,7 +2,7 @@
 
 <img src="custom_components/lights_simulator/brand/logo.png" alt="Lights Simulator" width="300">
 
-This is an English translation of [akoonet-homeassistant/lights_simulator](https://github.com/akoonet-homeassistant/lights_simulator) by [@JeromeRoseau](https://github.com/JeromeRoseau). The behavior is unchanged; the interface, entities, settings and code are in English. For the French version, use the original project.
+This is an English translation of [akoonet-homeassistant/lights_simulator](https://github.com/akoonet-homeassistant/lights_simulator) by [@JeromeRoseau](https://github.com/JeromeRoseau). The behavior is unchanged, except that settings of the original's hand-made predecessor can no longer be imported. The interface, entities, settings and code are in English. For the French version, use the original project.
 
 Presence simulation for Home Assistant: while the house is empty, Lights Simulator randomly turns your lights on and off in the evening (and optionally in the morning), so it looks like someone is home.
 
@@ -53,7 +53,7 @@ Copy `custom_components/lights_simulator` into the `custom_components` folder of
 
 ## Configuration
 
-The setup flow asks what triggers Auto mode (alarm, people or either) and which lights to use. If it finds a hand-made simulator built from `simulateur_presence_*` helpers, it offers to import its settings (time windows, days, rhythm, weights, mode) without changing them. These helper names are French because the original project defined them.
+The setup flow asks what triggers Auto mode (alarm, people or either) and which lights to use.
 
 Everything else is set in the **Lights Simulator** sidebar panel. Every Home Assistant user can change the settings, not only administrators.
 

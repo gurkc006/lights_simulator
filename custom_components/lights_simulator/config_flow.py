@@ -6,22 +6,37 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
+from homeassistant.util import slugify
 
-from .const import TRIGGER_ALARM, TRIGGER_EITHER, TRIGGER_PEOPLE, TRIGGERS, DOMAIN, DEVICE_NAME, default_settings
-from .legacy_import import legacy_settings_present, import_settings, lights_from_entities, legacy_mode
+from .const import TRIGGER_ALARM, TRIGGER_EITHER, TRIGGER_PEOPLE, TRIGGERS, DOMAIN, DEVICE_NAME, default_light, default_settings
+
+
+def lights_from_entities(hass: HomeAssistant, entities: list[str]) -> list[dict]:
+    """Create the list of lights from the selected light entities."""
+    lights, ids = [], set()
+    for entity_id in entities:
+        state = hass.states.get(entity_id)
+        name = str(state.attributes.get("friendly_name")) if state else entity_id.split(".", 1)[1]
+        base = slugify(name) or slugify(entity_id.split(".", 1)[1])
+        light_id, n = base, 2
+        while light_id in ids:
+            light_id, n = f"{base}_{n}", n + 1
+        ids.add(light_id)
+        lights.append(default_light(light_id, entity_id, name))
+    return lights
 
 
 class LightsSimulatorConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Single instance: trigger, lights, optional import of the old simulator."""
+    """Single instance: trigger and lights."""
 
     VERSION = 2  # 2: English setting names
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> LightsSimulatorOptionsFlow:
-        """"Configure" button of the integration."""
+        """The "Configure" button of the integration."""
         return LightsSimulatorOptionsFlow()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -30,7 +45,6 @@ class LightsSimulatorConfigFlow(ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
 
         errors: dict[str, str] = {}
-        legacy = legacy_settings_present(self.hass)
         if user_input is not None:
             trigger = user_input["trigger"]
             alarm = user_input.get("alarm")
@@ -45,11 +59,7 @@ class LightsSimulatorConfigFlow(ConfigFlow, domain=DOMAIN):
                 settings = default_settings()
                 settings.update(trigger=trigger, alarm=alarm, people=people)
                 settings["lights"] = lights_from_entities(self.hass, user_input["lights"])
-                data: dict[str, Any] = {}
-                if legacy and user_input.get("import"):
-                    settings = import_settings(self.hass, settings)
-                    data["initial_mode"] = legacy_mode(self.hass)
-                return self.async_create_entry(title=DEVICE_NAME, data=data, options=settings)
+                return self.async_create_entry(title=DEVICE_NAME, data={}, options=settings)
 
         fields: dict[Any, Any] = {
             vol.Required("trigger", default=TRIGGER_ALARM): selector.SelectSelector(
@@ -68,8 +78,6 @@ class LightsSimulatorConfigFlow(ConfigFlow, domain=DOMAIN):
                 selector.EntitySelectorConfig(domain="light", multiple=True)
             ),
         }
-        if legacy:
-            fields[vol.Optional("import", default=True)] = selector.BooleanSelector()
         return self.async_show_form(
             step_id="user", data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), user_input or {}),
             errors=errors,
@@ -77,7 +85,7 @@ class LightsSimulatorConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class LightsSimulatorOptionsFlow(OptionsFlow):
-    """"Configure" button: show the panel in the sidebar.
+    """The "Configure" button: show the panel in the sidebar.
 
     All other settings are made in the Lights Simulator panel.
     """

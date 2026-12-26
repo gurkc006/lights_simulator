@@ -8,13 +8,11 @@
           "trigger": "What triggers Auto mode",
           "alarm": "Alarm",
           "people": "People",
-          "lights": "Lights to use",
-          "import": "Import the settings of my existing hand-made simulator"
+          "lights": "Lights to use"
         },
         "data_description": {
           "alarm": "Used when the alarm triggers the simulation.",
-          "people": "Used when presence triggers the simulation: the house is empty when everyone is away.",
-          "import": "Imports windows, days, rhythm, weights and mode. Existing helpers are neither changed nor removed."
+          "people": "Used when presence triggers the simulation: the house is empty when everyone is away."
         }
       }
     },
