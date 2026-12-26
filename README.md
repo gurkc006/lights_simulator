@@ -28,6 +28,7 @@ Presence simulation for Home Assistant: while the house is empty, Lights Simulat
 - **Coming home at night**: the simulator's lights go off, except those marked "keep on" when it is dark.
 - **Light check**: a light that does not confirm it switched on is set aside for a configurable time.
 - **Resume after a Home Assistant restart**: each light keeps its switch-off time.
+- **History**: a timeline of the last 24 hours shows when each light was on and whether the simulator turned it on.
 - **Configuration backup**: named backups stored in Home Assistant (last 10), JSON file download and import, automatic safety copy before every restore.
 - **Sidebar panel** "Lights Simulator", open to every user and removable from the sidebar, and **Lovelace card** showing when each lit light will switch off.
 
@@ -62,6 +63,7 @@ Everything else is set in the **Lights Simulator** sidebar panel. Every Home Ass
 | Tab | Content |
 |---|---|
 | Status | Status, mode, planned or actual start, drawn end time, current outdoor brightness (if a time window uses it), sunrise and sunset, lit lights with switch-off time, sidebar display, log |
+| History | Timeline of the last 24 hours per light, also as a table. Uses Home Assistant's history |
 | Time windows | Evening and morning windows: Sun / Fixed time / Brightness, average times and variation, days |
 | Lights | One row per light; light form: profile, random brightness, light sensor, threshold, behavior if the room is lit, actions, coming home at night; Test button |
 | Profiles | On time, pause, period in the evening and in the morning, counting toward the maximum; preview of the next periods |
@@ -97,6 +99,7 @@ While the alarm reports `pending` (entry delay) or `triggered`, the simulator ke
 | **Lights**<br>![Lights](docs/screenshots/lights.png) | **Light form**<br>![Light form](docs/screenshots/light-form.png) |
 | **Rhythm**<br>![Rhythm](docs/screenshots/rhythm.png) | **Backup**<br>![Backup](docs/screenshots/backup.png) |
 | **Profiles**<br>![Profiles](docs/screenshots/profiles.png) | **Profile form**<br>![Profile form](docs/screenshots/profile-form.png) |
+| **History**<br>![History](docs/screenshots/history.png) | |
 | **Entities**<br>![Entities](docs/screenshots/entities.png) | **Lovelace card**<br>![Card](docs/screenshots/card.png) |
 
 *Rendered with test data; all entities are fictitious.*

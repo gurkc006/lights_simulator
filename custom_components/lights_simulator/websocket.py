@@ -10,12 +10,13 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.util import slugify
+from homeassistant.util import dt as dt_util, slugify
 
 from .const import (
     ALARM_DOMAINS,
     BOUNDARIES,
     DOMAIN,
+    HISTORY_HOURS,
     IF_LIT,
     MODES,
     PERIODS,
@@ -117,7 +118,7 @@ def _full_state(hass: HomeAssistant, engine: Engine) -> dict:
 def async_register(hass: HomeAssistant) -> None:
     """Register the commands (once per start)."""
     for command in (
-        ws_state, ws_mode, ws_settings, ws_light_save, ws_light_delete, ws_light_test,
+        ws_state, ws_runs, ws_mode, ws_settings, ws_light_save, ws_light_delete, ws_light_test,
         ws_profile_save, ws_profile_delete, ws_profile_preview,
         ws_backup_create, ws_backup_delete, ws_backup_restore, ws_export, ws_import,
     ):
@@ -133,6 +134,17 @@ def ws_state(hass: HomeAssistant, connection, msg: dict) -> None:
         _no_engine(connection, msg)
         return
     connection.send_result(msg["id"], _full_state(hass, engine))
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/runs"})
+@callback
+def ws_runs(hass: HomeAssistant, connection, msg: dict) -> None:
+    """When the simulator had which light on, as [on, off or None] timestamps (History tab)."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
+        return
+    connection.send_result(msg["id"], {"now": dt_util.utcnow().timestamp(), "hours": HISTORY_HOURS, "runs": engine.runs})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/mode", vol.Required("mode"): vol.In(MODES)})
