@@ -33,6 +33,7 @@ from .const import (
     TRIGGER_PEOPLE,
     DOMAIN,
     BACKUP_FORMAT,
+    HISTORY_HOURS,
     LOG_MAX,
     DAY_NAMES,
     MODE_OFF,
@@ -74,6 +75,7 @@ class Engine:
         self.lux_morning: dict[str, float] = {}
         self.lux_below_since: float | None = None
         self.log: list[dict] = []
+        self.runs: dict[str, list[list[float | None]]] = {}  # light entity -> [[on, off or None], …]
         self.started_at: float | None = None
         self.plan: dict[str, dict] = {}  # light entity -> {"key": period, "at": next turn, "end": period end}
         self.empty: bool = False
@@ -161,6 +163,7 @@ class Engine:
         self.lux_morning = data.get("lux_morning", {})
         self.lux_below_since = data.get("lux_below_since")
         self.log = data.get("log", [])
+        self.runs = data.get("runs", {})
         self.started_at = data.get("started_at")
         self.plan = data.get("plan", {})
         self.empty = data.get("empty", False)
@@ -659,11 +662,27 @@ class Engine:
             return
         end = dt_util.now().timestamp() + duration * 60
         self.active_lights[entity_id] = end
+        self._run_started(entity_id)
         self._lit_noted.discard(entity_id)
         self._schedule_turn_off(entity_id, end)
         await self._run_action(light.get("on_action"))
         level = f" at {brightness} %" if brightness is not None else ""
         self._record(f"{light['name']}: on for {duration} min{level}")
+
+    def _run_started(self, entity_id: str) -> None:
+        """Remember since when the simulator has this light on (History tab)."""
+        runs = self.runs.setdefault(entity_id, [])
+        if not runs or runs[-1][1] is not None:
+            runs.append([dt_util.now().timestamp(), None])
+
+    def _run_ended(self, entity_id: str) -> None:
+        now = dt_util.now().timestamp()
+        runs = self.runs.get(entity_id)
+        if runs and runs[-1][1] is None:
+            runs[-1][1] = now
+        oldest = now - (HISTORY_HOURS + 1) * 3600
+        kept = {e: [r for r in rs if r[1] is None or r[1] >= oldest] for e, rs in self.runs.items()}
+        self.runs = {e: rs for e, rs in kept.items() if rs}
 
     async def _turn_off(self, entity_id: str, record: bool = True) -> None:
         self.active_lights.pop(entity_id, None)
@@ -671,6 +690,7 @@ class Engine:
             cancel()
         light = self.light_by_entity(entity_id)
         await self._call_service("light", "turn_off", {"entity_id": entity_id})
+        self._run_ended(entity_id)
         if light:
             await self._run_action(light.get("off_action"))
             self._plan_pause(light)
@@ -734,6 +754,7 @@ class Engine:
                 self.active_lights.pop(entity_id, None)
                 if cancel := self._timers.pop(entity_id, None):
                     cancel()
+                self._run_ended(entity_id)
                 kept.append(light["name"])
             else:
                 await self._turn_off(entity_id, record=False)
@@ -844,6 +865,7 @@ class Engine:
             "lux_morning": self.lux_morning,
             "lux_below_since": self.lux_below_since,
             "log": self.log,
+            "runs": self.runs,
             "started_at": self.started_at,
             "plan": self.plan,
             "empty": self.empty,

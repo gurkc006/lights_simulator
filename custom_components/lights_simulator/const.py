@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lights_simulator"
-VERSION = "2026.12.4"
+VERSION = "2026.12.5"
 DEVICE_NAME = "Lights Simulator"
 
 PANEL_URL = "lights-simulator"
@@ -49,6 +49,7 @@ IF_LIT = [IF_LIT_OTHER, IF_LIT_ANYWAY, IF_LIT_ACTION]
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 LOG_MAX = 30
+HISTORY_HOURS = 24
 
 PERIOD_FULL = "full"
 PERIOD_CUSTOM = "custom"

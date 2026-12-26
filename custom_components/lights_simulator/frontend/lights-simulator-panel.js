@@ -1,8 +1,9 @@
-// Lights Simulator — sidebar panel (tabs Status, Time windows, Lights, Profiles, Rhythm, Entities, Backup).
+// Lights Simulator — sidebar panel (tabs Status, History, Time windows, Lights, Profiles, Rhythm, Entities, Backup).
 
 const DOMAIN = "lights_simulator";
 const TABS = [
   ["status", "Status"],
+  ["history", "History"],
   ["windows", "Time windows"],
   ["lights", "Lights"],
   ["profiles", "Profiles"],
@@ -39,6 +40,11 @@ const clockTime = (iso) => {
     return "";
   }
 };
+const durationText = (seconds) => {
+  const min = Math.round(seconds / 60);
+  if (min < 1) return "< 1 min";
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
+};
 const readable = (v) =>
   typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) ? shortDate(v) : v;
 const shortDate = (iso) => {
@@ -58,6 +64,7 @@ class LightsSimulatorPanel extends HTMLElement {
     this._light = null;
     this._profile = null;
     this._preview = null;
+    this._history = null;
     this._message = null;
     this._error = null;
   }
@@ -75,6 +82,8 @@ class LightsSimulatorPanel extends HTMLElement {
     if (!this._listening) {
       this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
       this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
+      for (const type of ["pointerover", "focusin"]) this.shadowRoot.addEventListener(type, (e) => this._showTip(e));
+      for (const type of ["pointerout", "focusout"]) this.shadowRoot.addEventListener(type, () => this._hideTip());
       this._listening = true;
     }
     this._timer = setInterval(() => this._load(true), 20000);
@@ -96,6 +105,11 @@ class LightsSimulatorPanel extends HTMLElement {
       this._error = null;
     } catch (err) {
       this._error = err.message || String(err);
+    }
+    if (this._tab === "history") {
+      // At most once a minute, and not while a bar is being read
+      if (!silent || Date.now() - (this._history?.loaded || 0) > 55000) await this._loadHistory();
+      if (silent && this.shadowRoot.querySelector(".bar:hover, .bar:focus")) return;
     }
     const active = this.shadowRoot.activeElement;
     if (silent && active && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
@@ -128,6 +142,14 @@ class LightsSimulatorPanel extends HTMLElement {
       switch (d.action) {
         case "tab":
           this._tab = d.value;
+          this._render();
+          if (d.value === "history") {
+            await this._loadHistory();
+            this._render();
+          }
+          break;
+        case "history-table":
+          this._historyTable = !this._historyTable;
           this._render();
           break;
         case "mode":
@@ -716,6 +738,134 @@ class LightsSimulatorPanel extends HTMLElement {
       </section>`;
   }
 
+  // ------------------------------------------------------------ history
+
+  // Real on times from Home Assistant's history, split by what the simulator turned on
+  async _loadHistory() {
+    if (!this._data) return;
+    const lights = this._data.settings.lights;
+    let sim;
+    try {
+      sim = await this._ws("runs");
+    } catch (err) {
+      this._history = { error: err.message || String(err), loaded: Date.now() };
+      return;
+    }
+    const end = sim.now, start = end - sim.hours * 3600;
+    let states = null;
+    if (lights.length) {
+      try {
+        states = await this._hass.callWS({
+          type: "history/history_during_period",
+          start_time: new Date(start * 1000).toISOString(),
+          end_time: new Date(end * 1000).toISOString(),
+          entity_ids: lights.map((l) => l.entity_id),
+          minimal_response: true,
+          no_attributes: true,
+        });
+      } catch (err) {
+        states = null; // history or recorder is not set up
+      }
+    }
+    const rows = lights.map((l) => {
+      const clip = ([a, b]) => [Math.max(a, start), Math.min(b ?? end, end)];
+      const runs = (sim.runs[l.entity_id] || []).map(clip).filter(([a, b]) => b > a);
+      let bars;
+      if (states) {
+        const on = [];
+        const list = states[l.entity_id] || [];
+        list.forEach((s, n) => {
+          if (s.s !== "on") return;
+          const [a, b] = clip([s.lu ?? s.lc, list[n + 1] ? list[n + 1].lu ?? list[n + 1].lc : null]);
+          const last = on[on.length - 1];
+          if (last && last[1] === a) last[1] = b;
+          else if (b > a) on.push([a, b]);
+        });
+        bars = on.flatMap((interval) => this._splitBySimulator(interval, runs));
+      } else {
+        bars = runs.map(([a, b]) => ({ a, b, sim: true }));
+      }
+      return { name: l.name, bars, total: bars.reduce((sum, x) => sum + x.b - x.a, 0) };
+    });
+    this._history = { start, end, rows, complete: !!states || !lights.length, loaded: Date.now() };
+  }
+
+  // The state changes a few seconds before or after the simulator notes it: 30 s of tolerance
+  _splitBySimulator([a, b], runs) {
+    const res = [];
+    let at = a;
+    for (const [from, to] of runs) {
+      const x = Math.max(at, from - 30), y = Math.min(b, to + 30);
+      if (y <= x) continue;
+      if (x > at) res.push({ a: at, b: x, sim: false });
+      res.push({ a: x, b: y, sim: true });
+      at = y;
+    }
+    if (at < b) res.push({ a: at, b, sim: false });
+    return res;
+  }
+
+  _historyTab() {
+    const h = this._history;
+    if (!h) return `<section class="card"><p class="k">Loading…</p></section>`;
+    if (h.error) return `<section class="card"><h2>Last 24 hours</h2><p>${esc(h.error)}</p></section>`;
+    const span = h.end - h.start;
+    const pos = (t) => `${(((t - h.start) / span) * 100).toFixed(3)}%`;
+    const time = (t) => clockTime(t * 1000);
+    const source = (x) => (x.sim ? "Simulator" : "Other");
+    const range = (x) => `${x.a <= h.start ? "before " : ""}${time(x.a)}–${x.b >= h.end ? "now" : time(x.b)}`;
+    const ticks = [];
+    const tick = new Date(h.start * 1000);
+    tick.setMinutes(0, 0, 0);
+    while (tick.getTime() / 1000 < h.end) {
+      const t = tick.getTime() / 1000;
+      if (t > h.start && tick.getHours() % 3 === 0) ticks.push([t, tick.getHours()]);
+      tick.setTime(tick.getTime() + 3600000);
+    }
+    const grid = ticks.map(([t]) => `<i style="left:${pos(t)}"></i>`).join("");
+    const rows = h.rows.map((r) => `
+      <div class="hname" title="${esc(r.name)}">${esc(r.name)}</div>
+      <div class="track">${grid}${r.bars.map((x) => {
+        const tip = `${range(x)} · ${durationText(x.b - x.a)}`;
+        return `<span class="bar ${x.sim ? "sim" : "other"}" tabindex="0" role="img" style="left:${pos(x.a)};width:${(((x.b - x.a) / span) * 100).toFixed(3)}%" data-tip="${esc(tip)}" data-source="${source(x)}" data-name="${esc(r.name)}" aria-label="${esc(`${r.name}: ${tip}, ${source(x)}`)}"></span>`;
+      }).join("")}</div>
+      <div class="htotal">${r.total ? durationText(r.total) : `<span class="k">not on</span>`}</div>`).join("");
+    const table = h.rows.flatMap((r) => r.bars.map((x) => `<tr><td>${esc(r.name)}</td><td class="nowrap">${range(x)}</td><td class="nowrap">${durationText(x.b - x.a)}</td><td>${source(x)}</td></tr>`)).join("");
+    return `
+      <section class="card">
+        <h2>Last 24 hours</h2>
+        <p class="subtitle">When each light was on, and for how long in total.</p>
+        <div class="legend"><span><b class="sim"></b>Turned on by the simulator</span><span><b class="other"></b>On for another reason</span></div>
+        ${h.rows.length ? `<div class="timeline">${rows}
+          <div></div><div class="axis">${ticks.map(([t, hour]) => `<span class="${hour % 6 ? "minor" : ""}" style="left:${pos(t)}">${time(t)}</span>`).join("")}</div><div></div>
+        </div>` : `<p class="k">No lights.</p>`}
+        ${h.complete ? "" : `<div class="info">The history of Home Assistant is not available. Only lights turned on by the simulator are shown.</div>`}
+        <button type="button" class="btn" data-action="history-table" aria-expanded="${!!this._historyTable}">${this._historyTable ? "Hide table" : "Show as table"}</button>
+        ${this._historyTable ? `<div class="scroll"><table><thead><tr><th>Light</th><th>Time</th><th>Duration</th><th>Turned on by</th></tr></thead><tbody>${table || `<tr><td colspan="4" class="k">No light was on.</td></tr>`}</tbody></table></div>` : ""}
+      </section>`;
+  }
+
+  _showTip(e) {
+    const bar = e.target.closest?.(".bar");
+    if (!bar) return;
+    this._hideTip();
+    const tip = document.createElement("div");
+    tip.className = "tip";
+    const strong = document.createElement("strong");
+    strong.textContent = bar.dataset.tip;
+    const line = document.createElement("div");
+    line.textContent = `${bar.dataset.name} · ${bar.dataset.source}`;
+    tip.append(strong, line);
+    this.shadowRoot.append(tip);
+    const box = bar.getBoundingClientRect(), size = tip.getBoundingClientRect();
+    tip.style.left = `${Math.max(8, Math.min(window.innerWidth - size.width - 8, box.left + box.width / 2 - size.width / 2))}px`;
+    tip.style.top = `${box.top - size.height - 8 < 8 ? box.bottom + 8 : box.top - size.height - 8}px`;
+  }
+
+  _hideTip() {
+    this.shadowRoot.querySelectorAll(".tip").forEach((t) => t.remove());
+  }
+
   _entitiesTab() {
     const rows = this._data.entities
       .map((e) => `<tr><td><code>${esc(e.entity_id)}</code></td><td>${esc(e.name)}</td><td class="k">${esc(readable(e.state))}</td></tr>`)
@@ -769,6 +919,7 @@ class LightsSimulatorPanel extends HTMLElement {
     else if (!this._data) content = `<section class="card"><p class="k">Loading…</p></section>`;
     else content = {
       status: () => this._statusTab(),
+      history: () => this._historyTab(),
       windows: () => this._windowsTab(),
       lights: () => this._lights(),
       profiles: () => this._profilesTab(),
@@ -787,7 +938,7 @@ class LightsSimulatorPanel extends HTMLElement {
         <nav aria-label="Tabs">${TABS.map(([v, l]) => `<button type="button" class="tab ${v === this._tab ? "on" : ""}" aria-current="${v === this._tab ? "page" : "false"}" data-action="tab" data-value="${v}">${l}</button>`).join("")}</nav>
       </div>
       ${this._message ? `<div class="message ${this._light || this._profile ? "above" : ""}" role="status">${esc(this._message)}</div>` : ""}
-      <main class="${["lights", "profiles", "entities"].includes(this._tab) ? "stack" : "grid"}">${content}</main>
+      <main class="${["history", "lights", "profiles", "entities"].includes(this._tab) ? "stack" : "grid"}">${content}</main>
       ${this._light ? this._lightDialog() : ""}
       ${this._profile ? this._profileDialog() : ""}`;
   }
@@ -841,6 +992,17 @@ const STYLE = `
   .message { max-width: 1148px; margin: 12px auto 0; padding: 10px 16px; border-radius: 8px; background: #e1f5fe; color: #01579b; font-size: 14px; }
   .message.above { position: fixed; top: 0; left: 12px; right: 12px; z-index: 11; }
   .point { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; margin: 4px 0 12px; } .legend span { display: flex; align-items: center; gap: 8px; } .legend b { width: 14px; height: 12px; border-radius: 3px; }
+  .sim { background: #2a78d6; } .other { background: #eb6834; }
+  .timeline { display: grid; grid-template-columns: minmax(80px, 180px) minmax(0, 1fr) auto; column-gap: 14px; align-items: center; font-size: 14px; margin-bottom: 12px; }
+  .hname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .htotal { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .track { position: relative; height: 36px; border-bottom: 1px solid var(--divider-color, #eee); } .track i { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--divider-color, #eee); }
+  .bar { position: absolute; top: 10px; height: 16px; min-width: 3px; border-radius: 4px; box-shadow: 0 0 0 1px var(--card-background-color, #fff); cursor: default; }
+  .bar::before { content: ""; position: absolute; inset: -8px -3px; } .bar:hover, .bar:focus { filter: brightness(1.15); outline: 2px solid var(--primary-text-color, #212121); outline-offset: 1px; z-index: 1; }
+  .axis { position: relative; height: 24px; font-size: 12px; color: var(--secondary-text-color, #616161); } .axis span { position: absolute; top: 6px; transform: translateX(-50%); }
+  .tip { position: fixed; z-index: 12; pointer-events: none; padding: 8px 12px; border-radius: 8px; font-size: 13px; background: var(--card-background-color, #fff); color: var(--primary-text-color, #212121); border: 1px solid var(--divider-color, #e0e0e0); box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+  .tip div { color: var(--secondary-text-color, #616161); }
+  @media (max-width: 700px) { .timeline { grid-template-columns: minmax(60px, 90px) minmax(0, 1fr) auto; column-gap: 8px; font-size: 13px; } .axis .minor { display: none; } }
   .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; justify-content: center; align-items: flex-start; overflow-y: auto; padding: 24px 12px; z-index: 10; }
   .dialog { width: min(640px, 100%); background: var(--card-background-color, #fff); border-radius: 16px; overflow: hidden; }
   .dhead { display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; } .dhead h2 { margin: 0; }
