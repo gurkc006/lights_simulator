@@ -20,6 +20,7 @@ Presence simulation for Home Assistant: while the house is empty, Lights Simulat
 - **Evening window**: starts at sunset ± minutes, at a fixed time, or when outdoor light drops below a threshold; ends at an average time ± a random variation drawn each evening; selectable days.
 - **Morning window** (optional): starts at an average time ± a random variation drawn each morning; ends at sunrise ± minutes, at a fixed time, or when light rises above a threshold; selectable days.
 - **Profiles**: up to 10 profiles set how long a light stays on, how long it then stays off, and when it takes part. Every light follows its own profile.
+- **Random brightness** (optional, for dimmable lights): each time a light turns on, its brightness is drawn within a range you set.
 - **Per-light illuminance sensor** (optional): if the room is already lit, leave it off and try again later, switch it on anyway, or run an action (script, scene, automation) instead; optional early switch-off when the room becomes lit.
 - **Optional actions** when the simulator switches a light on or off.
 - **Gradual end of evening**: each light goes off 1 to 5 minutes before the end of its period, never all at once.
@@ -61,7 +62,7 @@ Everything else is set in the **Lights Simulator** sidebar panel. Every Home Ass
 |---|---|
 | Status | Status, mode, planned or actual start, drawn end time, current outdoor brightness (if a time window uses it), sunrise and sunset, lit lights with switch-off time, sidebar display, log |
 | Time windows | Evening and morning windows: Sun / Fixed time / Brightness, average times and variation, days |
-| Lights | One row per light; light form: profile, light sensor, threshold, behavior if the room is lit, actions, coming home at night; Test button |
+| Lights | One row per light; light form: profile, random brightness, light sensor, threshold, behavior if the room is lit, actions, coming home at night; Test button |
 | Profiles | On time, pause, period in the evening and in the morning, counting toward the maximum; preview of the next periods |
 | Rhythm | Trigger (alarm, people), maximum number of simultaneous lights, light check |
 | Entities | The created entities with their state |

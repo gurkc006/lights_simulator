@@ -218,6 +218,11 @@ LIGHT_SCHEMA = vol.Schema({
     vol.Required("name"): str,
     vol.Optional("enabled", default=True): bool,
     vol.Optional("profile"): vol.All(int, vol.Range(min=0, max=PROFILES_MAX - 1)),
+    vol.Optional("random_brightness", default=False): bool,
+    **{
+        vol.Optional(k, default=default_light("", "", "")[k]): vol.All(vol.Coerce(int), vol.Range(min=1, max=100))
+        for k in ("brightness_min", "brightness_max")
+    },
     vol.Optional("sensor"): vol.Any(None, str),
     vol.Optional("threshold", default=50): vol.Coerce(float),
     vol.Optional("if_lit", default="other"): vol.In(IF_LIT),
@@ -242,6 +247,7 @@ async def ws_light_save(hass: HomeAssistant, connection, msg: dict) -> None:
     except vol.Invalid as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
+    light["brightness_min"], light["brightness_max"] = sorted((light["brightness_min"], light["brightness_max"]))
     if not light["entity_id"].startswith("light."):
         connection.send_error(msg["id"], "invalid", "The entity must be a light (light.*)")
         return

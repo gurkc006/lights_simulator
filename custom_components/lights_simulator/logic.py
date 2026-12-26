@@ -107,8 +107,8 @@ def morning_start(cfg: dict, day: date, tz: tzinfo, offset: int = 0) -> datetime
     return max(start, at_time(day, "00:00", tz))
 
 
-def draw_minutes(low: int, high: int, rng: random.Random) -> int:
-    """Random number of minutes between the two bounds."""
+def draw_between(low: int, high: int, rng: random.Random) -> int:
+    """Random whole number between the two bounds."""
     low, high = sorted((int(low), int(high)))
     return rng.randint(low, high)
 

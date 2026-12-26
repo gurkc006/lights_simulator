@@ -513,7 +513,7 @@ class Engine:
                     self._lit_noted.add(entity_id)
                     self._record(text + ", left off")
                 continue
-            duration = logic.draw_minutes(profile["on_min"], profile["on_max"], self.rng)
+            duration = logic.draw_between(profile["on_min"], profile["on_max"], self.rng)
             duration = logic.cap_duration(duration, end, now, self.rng)
             if duration < min(5, profile["on_min"], profile["on_max"]):
                 plan["at"] = plan["end"]  # too close to the end of the period
@@ -526,7 +526,7 @@ class Engine:
         plan = self.plan.get(light["entity_id"])
         profile = self._profiles(self.settings).get(light["profile"])
         if plan and profile:
-            pause = logic.draw_minutes(profile["pause_min"], profile["pause_max"], self.rng)
+            pause = logic.draw_between(profile["pause_min"], profile["pause_max"], self.rng)
             plan["at"] = dt_util.now().timestamp() + pause * 60
 
     def _counted_lights(self, r: dict) -> int:
@@ -547,10 +547,24 @@ class Engine:
                 active_lights.add(light["entity_id"])
         return active_lights
 
+    def _draw_brightness(self, light: dict) -> int | None:
+        """Random brightness in percent, None if not wanted or if the light cannot be dimmed."""
+        if not light.get("random_brightness"):
+            return None
+        state = self.hass.states.get(light["entity_id"])
+        modes = state.attributes.get("supported_color_modes") if state else None
+        if not set(modes or []) - {"onoff", "unknown"}:
+            return None
+        return logic.draw_between(light["brightness_min"], light["brightness_max"], self.rng)
+
     async def _turn_on(self, light: dict, duration: int) -> None:
         rhythm_cfg = self.settings["rhythm"]
         entity_id = light["entity_id"]
-        await self._call_service("light", "turn_on", {"entity_id": entity_id})
+        brightness = self._draw_brightness(light)
+        data = {"entity_id": entity_id}
+        if brightness is not None:
+            data["brightness_pct"] = brightness
+        await self._call_service("light", "turn_on", data)
         wait_s = int(rhythm_cfg.get("confirmation_s", 15))
         for _ in range(wait_s * 2):
             state = self.hass.states.get(entity_id)
@@ -569,7 +583,8 @@ class Engine:
         self._lit_noted.discard(entity_id)
         self._schedule_turn_off(entity_id, end)
         await self._run_action(light.get("on_action"))
-        self._record(f"{light['name']}: on for {duration} min")
+        level = f" at {brightness} %" if brightness is not None else ""
+        self._record(f"{light['name']}: on for {duration} min{level}")
 
     async def _turn_off(self, entity_id: str, record: bool = True) -> None:
         self.active_lights.pop(entity_id, None)
