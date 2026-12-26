@@ -59,7 +59,7 @@ Everything else is set in the **Lights Simulator** sidebar panel. Every Home Ass
 
 | Tab | Content |
 |---|---|
-| Status | Status, mode, planned or actual start, drawn end time, sunrise and sunset, lit lights with switch-off time, sidebar display, log |
+| Status | Status, mode, planned or actual start, drawn end time, current outdoor brightness (if a time window uses it), sunrise and sunset, lit lights with switch-off time, sidebar display, log |
 | Time windows | Evening and morning windows: Sun / Fixed time / Brightness, average times and variation, days |
 | Lights | One row per light; light form: weight, light sensor, threshold, behavior if the room is lit, actions, coming home at night; Test button |
 | Rhythm | Trigger (alarm, people), on times, pauses, simultaneous lights, light check |
