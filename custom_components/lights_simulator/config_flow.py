@@ -31,7 +31,7 @@ def lights_from_entities(hass: HomeAssistant, entities: list[str]) -> list[dict]
 class LightsSimulatorConfigFlow(ConfigFlow, domain=DOMAIN):
     """Single instance: trigger and lights."""
 
-    VERSION = 2  # 2: English setting names
+    VERSION = 3  # 2: English setting names, 3: profiles
 
     @staticmethod
     @callback

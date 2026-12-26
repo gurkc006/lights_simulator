@@ -10,9 +10,11 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from . import websocket
+from .config import normalize_settings
 from .const import (
     CARD_ELEMENT,
     DOMAIN,
@@ -22,7 +24,7 @@ from .const import (
 from .engine import Engine
 from .panel import async_install_panel, async_uninstall_panel
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
 FRONTEND_KEY = f"{DOMAIN}_frontend"
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,9 +43,26 @@ async def _prepare_frontend(hass: HomeAssistant) -> None:
     hass.data[FRONTEND_KEY] = True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Version 3: profiles replace the weights."""
+    if entry.version == 2:
+        hass.config_entries.async_update_entry(entry, options=normalize_settings(dict(entry.options)), version=3)
+        return True
+    return entry.version == 3
+
+
+def _remove_weight_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The former weight entities no longer exist."""
+    registry = er.async_get(hass)
+    for reg_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if reg_entry.unique_id.startswith(f"{entry.entry_id}_light_") and reg_entry.unique_id.endswith("_weight"):
+            registry.async_remove(reg_entry.entity_id)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Start the simulator."""
     await _prepare_frontend(hass)
+    _remove_weight_entities(hass, entry)
     engine = Engine(hass, entry)
     await engine.async_start()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = engine

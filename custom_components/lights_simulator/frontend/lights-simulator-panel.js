@@ -1,10 +1,11 @@
-// Lights Simulator — sidebar panel (tabs Status, Time windows, Lights, Rhythm, Entities, Backup).
+// Lights Simulator — sidebar panel (tabs Status, Time windows, Lights, Profiles, Rhythm, Entities, Backup).
 
 const DOMAIN = "lights_simulator";
 const TABS = [
   ["status", "Status"],
   ["windows", "Time windows"],
   ["lights", "Lights"],
+  ["profiles", "Profiles"],
   ["rhythm", "Rhythm"],
   ["entities", "Entities"],
   ["backup", "Backup"],
@@ -20,8 +21,11 @@ const ALARM_STATES = [
   ["armed_vacation", "Armed vacation"],
   ["armed_custom_bypass", "Armed custom bypass"],
 ];
+const PERIODS = [["full", "Whole window"], ["custom", "Custom"], ["off", "Off"]];
+const REFS = [["start", "Start of the window"], ["end", "End of the window"], ["time", "Fixed time"]];
+const PROFILES_MAX = 10;
 const IF_LIT = [
-  ["other", "Leave it off and pick another light", "Default. A light on in broad daylight fools nobody."],
+  ["other", "Leave it off and try again later", "Default. A light on in broad daylight fools nobody."],
   ["anyway", "Turn it on anyway", "The sensor is for information only."],
   ["action", "Run an action instead", "For example, close the blinds in the room."],
 ];
@@ -52,6 +56,8 @@ class LightsSimulatorPanel extends HTMLElement {
     this._tab = "status";
     this._data = null;
     this._light = null;
+    this._profile = null;
+    this._preview = null;
     this._message = null;
     this._error = null;
   }
@@ -151,7 +157,7 @@ class LightsSimulatorPanel extends HTMLElement {
           const existing = this._data.settings.lights.find((l) => l.id === d.value);
           this._light = existing
             ? JSON.parse(JSON.stringify(existing))
-            : { entity_id: "", name: "", enabled: true, weight: 3, sensor: null, threshold: 50, if_lit: "other",
+            : { entity_id: "", name: "", enabled: true, profile: this._data.settings.profiles[0].id, sensor: null, threshold: 50, if_lit: "other",
                 lit_action: null, turn_off_if_lit: false, on_action: null, off_action: null, keep_on_return: false };
           this._render();
           break;
@@ -184,6 +190,39 @@ class LightsSimulatorPanel extends HTMLElement {
         case "light-test":
           this._data = await this._ws("light_test", { light_id: d.value });
           this._notify("Light turned on for 2 minutes.");
+          break;
+        case "profile-open": {
+          const existing = this._data.settings.profiles.find((p) => String(p.id) === d.value);
+          const period = (from, to) => ({ mode: "full", from_ref: "start", from_offset: 0, from_time: from, to_ref: "end", to_offset: 0, to_time: to });
+          this._profile = existing
+            ? JSON.parse(JSON.stringify(existing))
+            : { name: "", on_min: 20, on_max: 60, pause_min: 15, pause_max: 45, counts: true,
+                evening: period("18:00", "22:00"), morning: period("06:00", "07:00") };
+          await this._updatePreview();
+          break;
+        }
+        case "profile-close":
+          this._profile = null;
+          this._render();
+          break;
+        case "profile-mode":
+          this._profile[d.key].mode = d.value;
+          await this._updatePreview();
+          break;
+        case "profile-save":
+          if (!this._profile.name.trim()) {
+            this._notify("Give the profile a name.");
+            return;
+          }
+          this._data = await this._ws("profile_save", { profile: this._profile });
+          this._profile = null;
+          this._notify("Profile saved.");
+          break;
+        case "profile-delete":
+          if (!confirm(`Delete the profile “${this._profile.name}”?`)) return;
+          this._data = await this._ws("profile_delete", { profile_id: this._profile.id });
+          this._profile = null;
+          this._notify("Profile deleted.");
           break;
         case "backup-create": {
           const name = this.shadowRoot.getElementById("name-backup")?.value || "";
@@ -237,9 +276,18 @@ class LightsSimulatorPanel extends HTMLElement {
       if (d.light) {
         let v = el.type === "checkbox" ? el.checked : el.value;
         if (v === "") v = null;
-        else if (el.type === "number") v = Number(v);
+        else if (el.type === "number" || d.light === "profile") v = Number(v);
         this._light[d.light] = v;
         this._render();
+        return;
+      }
+      if (d.profile) {
+        const [part, key] = d.profile.split(".");
+        const object = key ? this._profile[part] : this._profile;
+        let v = el.type === "checkbox" ? el.checked : el.value;
+        // A cleared number or time keeps its old value
+        if (v !== "" || el.type === "text") object[key || part] = el.type === "number" ? Number(v) : el.type === "time" ? v.slice(0, 5) : v;
+        await this._updatePreview();
         return;
       }
       if (d.section) {
@@ -251,6 +299,22 @@ class LightsSimulatorPanel extends HTMLElement {
       }
     } catch (err) {
       this._notify(`Error: ${err.message || err}`);
+    }
+  }
+
+  // Periods of the profile being edited, computed by the engine
+  async _updatePreview() {
+    this._render();
+    const profile = JSON.stringify(this._profile);
+    let preview;
+    try {
+      preview = await this._ws("profile_preview", { profile: JSON.parse(profile) });
+    } catch (err) {
+      preview = { evening: err.message || String(err), morning: "—" };
+    }
+    if (this._profile && JSON.stringify(this._profile) === profile) {
+      this._preview = preview;
+      this._render();
     }
   }
 
@@ -436,7 +500,7 @@ class LightsSimulatorPanel extends HTMLElement {
       return `<tr>
         <td><strong>${esc(l.name)}</strong><span class="ent">${esc(l.entity_id)}</span></td>
         <td><span class="tag ${l.enabled ? "yes" : "no"}">${l.enabled ? "Yes" : "No"}</span></td>
-        <td>${esc(l.weight)}</td>
+        <td>${esc(this._profileName(l.profile))}</td>
         <td>${l.sensor ? esc(l.sensor) : "None"}${lux ? `<span class="ent">currently ${esc(lux)}</span>` : ""}</td>
         <td class="nowrap">${l.sensor ? `${esc(l.threshold)} lx` : "—"}</td>
         <td>${esc(action)}</td>
@@ -446,13 +510,96 @@ class LightsSimulatorPanel extends HTMLElement {
     }).join("");
     return `
       <div class="intro-lights">
-        <p>Each light has its own settings: weight, an optional light sensor and what to do when the room is already lit.</p>
+        <p>Each light has its own settings: a profile (tab “Profiles”), an optional light sensor and what to do when the room is already lit.</p>
         <button type="button" class="btn primary" data-action="light-open" data-value="">Add a light</button>
       </div>
       <section class="card large"><div class="scroll"><table>
-        <thead><tr><th>Light</th><th>Used</th><th>Weight</th><th>Light sensor</th><th>Threshold</th><th>If the room is already lit</th><th>Coming home at night</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <thead><tr><th>Light</th><th>Used</th><th>Profile</th><th>Light sensor</th><th>Threshold</th><th>If the room is already lit</th><th>Coming home at night</th><th><span class="sr-only">Actions</span></th></tr></thead>
         <tbody>${rows || `<tr><td colspan="8" class="k">No lights.</td></tr>`}</tbody>
       </table></div></section>`;
+  }
+
+  _profileName(id) {
+    return this._data.settings.profiles.find((p) => p.id === id)?.name ?? "—";
+  }
+
+  _range(profile, what) {
+    const [min, max] = [profile[`${what}_min`], profile[`${what}_max`]];
+    return min === max ? `${min} min` : `${min}–${max} min`;
+  }
+
+  _profilesTab() {
+    const { profiles, lights } = this._data.settings;
+    const previews = this._data.snapshot.profiles || {};
+    const rows = profiles.map((p) => {
+      const users = lights.filter((l) => l.profile === p.id).map((l) => l.name);
+      const preview = previews[p.id] || {};
+      return `<tr>
+        <td><strong>${p.id} · ${esc(p.name)}</strong><span class="ent">${users.length ? esc(users.join(", ")) : "Not used"}</span></td>
+        <td class="nowrap">${this._range(p, "on")}</td>
+        <td class="nowrap">${this._range(p, "pause")}</td>
+        <td>${esc(preview.evening || "—")}</td>
+        <td>${esc(preview.morning || "—")}</td>
+        <td><span class="tag ${p.counts ? "yes" : "no"}">${p.counts ? "Yes" : "No"}</span></td>
+        <td class="actions"><button type="button" class="btn" data-action="profile-open" data-value="${p.id}" aria-label="Edit ${esc(p.name)}">Edit</button></td>
+      </tr>`;
+    }).join("");
+    return `
+      <div class="intro-lights">
+        <p>A profile sets how long a light stays on, how long it then stays off, and when it takes part. Choose the profile of each light in the “Lights” tab.</p>
+        ${profiles.length < PROFILES_MAX ? `<button type="button" class="btn primary" data-action="profile-open" data-value="">Add a profile</button>` : `<span class="k">Maximum of ${PROFILES_MAX} profiles reached</span>`}
+      </div>
+      <section class="card large"><div class="scroll"><table>
+        <thead><tr><th>Profile</th><th>On</th><th>Pause</th><th>Evening</th><th>Morning</th><th>Counts toward the maximum</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div></section>`;
+  }
+
+  _periodFields(kind, title) {
+    const c = this._profile[kind];
+    const side = (name, label) => {
+      const isTime = c[`${name}_ref`] === "time";
+      const key = `${kind}.${name}`;
+      return `<div class="row"><label for="p-${kind}-${name}">${label}</label><span class="point">
+        <select id="p-${kind}-${name}" data-profile="${key}_ref">${REFS.map(([v, l]) => `<option value="${v}" ${v === c[`${name}_ref`] ? "selected" : ""}>${l}</option>`).join("")}</select>
+        ${isTime
+          ? `<input type="time" aria-label="${label}: time" data-profile="${key}_time" value="${esc(c[`${name}_time`])}">`
+          : `<span class="nowrap"><input type="number" min="-720" max="720" aria-label="${label}: shift in minutes" data-profile="${key}_offset" value="${esc(c[`${name}_offset`])}"> min</span>`}
+      </span></div>`;
+    };
+    return `<div class="dsec ${kind === "evening" ? "gray" : ""}">
+      <h3>${title}</h3>
+      <div class="seg" role="group" aria-label="${title}">${PERIODS.map(([v, l]) => `<button type="button" class="${v === c.mode ? "on" : ""}" aria-pressed="${v === c.mode}" data-action="profile-mode" data-key="${kind}" data-value="${v}">${l}</button>`).join("")}</div>
+      ${c.mode === "custom" ? `${side("from", "From")}${side("to", "Until")}<div class="info">Negative minutes = earlier, positive = later. “Until” may be after the end of the window.</div>` : ""}
+      <div class="row"><span class="k">Preview</span><strong>${esc(this._preview?.[kind] || "…")}</strong></div>
+    </div>`;
+  }
+
+  _profileDialog() {
+    const p = this._profile;
+    const isNew = p.id === undefined;
+    const title = isNew ? "Add a profile" : `Edit profile ${p.id}`;
+    const used = !isNew && this._data.settings.lights.some((l) => l.profile === p.id);
+    const number = (key, label) => `<div class="row"><label for="p-${key}">${label}</label><span><input id="p-${key}" type="number" min="1" max="1440" data-profile="${key}" value="${esc(p[key])}"> min</span></div>`;
+    return `
+      <div class="overlay">
+        <div class="dialog" role="dialog" aria-modal="true" aria-label="${title}">
+          <div class="dhead"><h2>${title}</h2><button type="button" class="close" aria-label="Close" data-action="profile-close">✕</button></div>
+          <div class="dsec">
+            <label class="field">Name<input type="text" maxlength="40" data-profile="name" value="${esc(p.name)}"></label>
+            ${number("on_min", "Minimum on time")}${number("on_max", "Maximum on time")}
+            ${number("pause_min", "Minimum pause")}${number("pause_max", "Maximum pause")}
+            <label class="row"><span>Counts toward the maximum</span><input type="checkbox" data-profile="counts" ${p.counts ? "checked" : ""}></label>
+            <div class="info">The maximum number of lights on at the same time is set in the “Rhythm” tab. Lights that do not count can always turn on.</div>
+          </div>
+          ${this._periodFields("evening", "Evening")}
+          ${this._periodFields("morning", "Morning")}
+          <div class="dfoot">
+            ${isNew ? "<span></span>" : used ? `<span class="k small">In use, cannot be deleted</span>` : `<button type="button" class="btn danger" data-action="profile-delete">Delete profile</button>`}
+            <span><button type="button" class="btn" data-action="profile-close">Cancel</button> <button type="button" class="btn primary" data-action="profile-save">Save</button></span>
+          </div>
+        </div>
+      </div>`;
   }
 
   _lightDialog() {
@@ -461,7 +608,7 @@ class LightsSimulatorPanel extends HTMLElement {
     const actions = this._entities((e) => /^(script|scene|automation)\./.test(e.entity_id));
     const state = this._hass.states[l.sensor];
     const lux = state && !isNaN(parseFloat(state.state)) ? parseFloat(state.state) : null;
-    const range = l.weight >= 4 ? "upper half of the on-time range" : l.weight <= 2 ? "lower half of the on-time range" : "full on-time range";
+    const profile = this._data.settings.profiles.find((p) => p.id === l.profile);
     const choice = IF_LIT.map(([v, title, detail]) => `
       <button type="button" class="opt ${l.if_lit === v ? "on" : ""}" aria-pressed="${l.if_lit === v}" data-action="light-field" data-key="if_lit" data-value="${v}">
         <span class="dot"></span><span><strong>${esc(title)}</strong><span class="ent">${esc(detail)}</span></span>
@@ -476,8 +623,8 @@ class LightsSimulatorPanel extends HTMLElement {
             <label class="field">Light entity${this._select('data-light="entity_id"', lightEntities, l.entity_id, "Choose…")}</label>
             <label class="field">Display name (badge and log)<input type="text" data-light="name" value="${esc(l.name)}"></label>
             ${checkboxRow("enabled", "Used by the simulator")}
-            <div class="row"><label for="weight">Weight (0 = never, 5 = often and for long)</label><input id="weight" type="number" min="0" max="5" data-light="weight" value="${esc(l.weight)}"></div>
-            <div class="info">Weight ${esc(l.weight)}: ${range}.</div>
+            <div class="row"><label for="light-profile">Profile</label><select id="light-profile" data-light="profile">${this._data.settings.profiles.map((p) => `<option value="${p.id}" ${p.id === l.profile ? "selected" : ""}>${p.id} · ${esc(p.name)}</option>`).join("")}</select></div>
+            ${profile ? `<div class="info">On ${this._range(profile, "on")}, then off ${this._range(profile, "pause")}.</div>` : ""}
           </div>
           <div class="dsec gray">
             <h3>Room brightness (optional)</h3>
@@ -535,11 +682,7 @@ class LightsSimulatorPanel extends HTMLElement {
       </section>
       <section class="card">
         <h2>Rhythm</h2>
-        <p class="subtitle">Durations are drawn at random each time a light turns on.</p>
-        ${this._field("Minimum on time", "rhythm", "on_min", "number", rhythmCfg.on_min, "min")}
-        ${this._field("Maximum on time", "rhythm", "on_max", "number", rhythmCfg.on_max, "min")}
-        ${this._field("Minimum pause between attempts", "rhythm", "pause_min", "number", rhythmCfg.pause_min, "min")}
-        ${this._field("Maximum pause between attempts", "rhythm", "pause_max", "number", rhythmCfg.pause_max, "min")}
+        <p class="subtitle">On times and pauses are set per profile in the “Profiles” tab.</p>
         ${this._field("Maximum lights on at the same time", "rhythm", "max_simultaneous", "number", rhythmCfg.max_simultaneous)}
       </section>
       <section class="card">
@@ -575,7 +718,7 @@ class LightsSimulatorPanel extends HTMLElement {
     return `
       <section class="card">
         <h2>Back up the configuration</h2>
-        <p class="subtitle">Keeps a copy of all settings (time windows, rhythm, lights, sensors, actions) in Home Assistant. The last 10 are kept.</p>
+        <p class="subtitle">Keeps a copy of all settings (time windows, profiles, rhythm, lights, sensors, actions) in Home Assistant. The last 10 are kept.</p>
         <div class="row"><label for="name-backup">Name (optional)</label><input id="name-backup" type="text" placeholder="E.g. winter settings" class="large"></div>
         <div class="buttons"><button type="button" class="btn primary" data-action="backup-create">Create a backup</button></div>
       </section>
@@ -606,6 +749,7 @@ class LightsSimulatorPanel extends HTMLElement {
       status: () => this._statusTab(),
       windows: () => this._windowsTab(),
       lights: () => this._lights(),
+      profiles: () => this._profilesTab(),
       rhythm: () => this._rhythmTab(),
       entities: () => this._entitiesTab(),
       backup: () => this._backupTab(),
@@ -620,9 +764,10 @@ class LightsSimulatorPanel extends HTMLElement {
         </div>
         <nav aria-label="Tabs">${TABS.map(([v, l]) => `<button type="button" class="tab ${v === this._tab ? "on" : ""}" aria-current="${v === this._tab ? "page" : "false"}" data-action="tab" data-value="${v}">${l}</button>`).join("")}</nav>
       </div>
-      ${this._message ? `<div class="message" role="status">${esc(this._message)}</div>` : ""}
-      <main class="${["lights", "entities"].includes(this._tab) ? "stack" : "grid"}">${content}</main>
-      ${this._light ? this._lightDialog() : ""}`;
+      ${this._message ? `<div class="message ${this._light || this._profile ? "above" : ""}" role="status">${esc(this._message)}</div>` : ""}
+      <main class="${["lights", "profiles", "entities"].includes(this._tab) ? "stack" : "grid"}">${content}</main>
+      ${this._light ? this._lightDialog() : ""}
+      ${this._profile ? this._profileDialog() : ""}`;
   }
 }
 
@@ -672,6 +817,8 @@ const STYLE = `
   code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
   td.nowrap, .nowrap { white-space: nowrap; }
   .message { max-width: 1148px; margin: 12px auto 0; padding: 10px 16px; border-radius: 8px; background: #e1f5fe; color: #01579b; font-size: 14px; }
+  .message.above { position: fixed; top: 0; left: 12px; right: 12px; z-index: 11; }
+  .point { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; justify-content: center; align-items: flex-start; overflow-y: auto; padding: 24px 12px; z-index: 10; }
   .dialog { width: min(640px, 100%); background: var(--card-background-color, #fff); border-radius: 16px; overflow: hidden; }
   .dhead { display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; } .dhead h2 { margin: 0; }
