@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lights_simulator"
-VERSION = "2026.12.2"
+VERSION = "2026.12.3"
 DEVICE_NAME = "Lights Simulator"
 
 PANEL_URL = "lights-simulator"
@@ -132,6 +132,7 @@ def default_settings() -> dict:
             "days": [0, 1, 2, 3, 4],
         },
         "rhythm": {
+            "min_simultaneous": 0,
             "max_simultaneous": 2,
             "confirmation_s": 15,
             "cooldown_min": 30,
@@ -149,6 +150,9 @@ def default_light(light_id: str, entity_id: str, name: str) -> dict:
         "name": name,
         "enabled": True,
         "profile": 0,
+        "random_brightness": False,
+        "brightness_min": 40,
+        "brightness_max": 80,
         "sensor": None,
         "threshold": 50,
         "if_lit": IF_LIT_OTHER,

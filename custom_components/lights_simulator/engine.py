@@ -449,18 +449,83 @@ class Engine:
 
     # ---------------------------------------------------------------- lights
 
-    async def _run_lights(self, now: datetime, starting: bool) -> None:
-        """Every light follows its own profile: on, pause, on… Turns on at most one light per call."""
-        r = self.settings
-        ts = now.timestamp()
-        periods: dict[int, tuple[str, datetime] | None] = {}
+    def _open_periods(self, now: datetime, r: dict) -> dict[int, tuple[str, datetime]]:
+        """Profiles whose period is open now: profile ID -> (key of the period, its end)."""
+        periods: dict[int, tuple[str, datetime]] = {}
         for profile in self._used_profiles(r):
-            periods[profile["id"]] = None
             for kind, day in self._current_days(now):
                 period = self._period(profile, kind, day, r)
                 if period and period[0] is not None and period[0] <= now < period[1]:
                     periods[profile["id"]] = (f"{kind}:{day.isoformat()}", period[1])
                     break
+        return periods
+
+    @staticmethod
+    def _minimum(r: dict) -> int:
+        """Minimum number of lights on at the same time, never above the maximum."""
+        return min(int(r["rhythm"].get("min_simultaneous") or 0), int(r["rhythm"].get("max_simultaneous", 1)))
+
+    def _is_on(self, entity_id: str) -> bool:
+        state = self.hass.states.get(entity_id)
+        return state is not None and state.state == "on"
+
+    def _number_on(self, r: dict) -> int:
+        """All lights of the simulator that are really on, whoever turned them on."""
+        return sum(1 for l in r["lights"] if l.get("enabled") and self._is_on(l["entity_id"]))
+
+    def _substitutes(self, now: datetime, r: dict) -> list[tuple[dict, int]]:
+        """Lights that can be turned on right now to reach the minimum, with their on time.
+
+        The light whose next turn is closest comes first.
+        """
+        periods, profiles = self._open_periods(now, r), self._profiles(r)
+        found = []
+        for light in r["lights"]:
+            entity_id = light["entity_id"]
+            if not light.get("enabled") or light["profile"] not in periods:
+                continue
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state != "off" or entity_id in self.failures or entity_id in self.active_lights:
+                continue
+            lux = self._lux_value(light.get("sensor"))
+            if lux is not None and lux >= float(light.get("threshold", 50)) and light.get("if_lit") != IF_LIT_ANYWAY:
+                continue
+            profile = profiles[light["profile"]]
+            duration = logic.draw_between(profile["on_min"], profile["on_max"], self.rng)
+            duration = logic.cap_duration(duration, periods[light["profile"]][1], now, self.rng)
+            if duration >= min(5, profile["on_min"], profile["on_max"]):
+                found.append((light, duration))
+        return sorted(found, key=lambda f: self.plan.get(f[0]["entity_id"], {}).get("at", 0))
+
+    async def _turn_on_substitute(self, substitutes: list[tuple[dict, int]]) -> bool:
+        """Turn on the first light of the list that responds."""
+        for light, duration in substitutes:
+            await self._turn_on(light, duration)
+            if light["entity_id"] in self.active_lights:
+                return True
+        return False
+
+    def _keep_on(self, light: dict, now: datetime, r: dict) -> bool:
+        """Leave a light on longer because no other can take over. False at the end of its period."""
+        period = self._open_periods(now, r).get(light["profile"])
+        if period is None or not light.get("enabled"):
+            return False
+        profile = self._profiles(r)[light["profile"]]
+        duration = logic.draw_between(profile["on_min"], profile["on_max"], self.rng)
+        duration = logic.cap_duration(duration, period[1], now, self.rng)
+        if duration < 1:
+            return False
+        end = now.timestamp() + duration * 60
+        self.active_lights[light["entity_id"]] = end
+        self._schedule_turn_off(light["entity_id"], end)
+        self._record(f"{light['name']}: stays on for {duration} min more (minimum number of lights)")
+        return True
+
+    async def _run_lights(self, now: datetime, starting: bool) -> None:
+        """Every light follows its own profile: on, pause, on… Turns on at most one light per call."""
+        r = self.settings
+        ts = now.timestamp()
+        periods = self._open_periods(now, r)
         profiles = self._profiles(r)
 
         due, new = [], []
@@ -493,6 +558,9 @@ class Engine:
                 first = min(waiting, key=lambda e: self.plan[e]["at"])
                 self.plan[first]["at"] = min(self.plan[first]["at"], ts + 60)
 
+        if self._number_on(r) < self._minimum(r) and await self._turn_on_substitute(self._substitutes(now, r)):
+            return
+
         for light, profile, end in sorted(due, key=lambda d: self.plan[d[0]["entity_id"]]["at"]):
             entity_id = light["entity_id"]
             plan = self.plan[entity_id]
@@ -513,7 +581,7 @@ class Engine:
                     self._lit_noted.add(entity_id)
                     self._record(text + ", left off")
                 continue
-            duration = logic.draw_minutes(profile["on_min"], profile["on_max"], self.rng)
+            duration = logic.draw_between(profile["on_min"], profile["on_max"], self.rng)
             duration = logic.cap_duration(duration, end, now, self.rng)
             if duration < min(5, profile["on_min"], profile["on_max"]):
                 plan["at"] = plan["end"]  # too close to the end of the period
@@ -526,7 +594,7 @@ class Engine:
         plan = self.plan.get(light["entity_id"])
         profile = self._profiles(self.settings).get(light["profile"])
         if plan and profile:
-            pause = logic.draw_minutes(profile["pause_min"], profile["pause_max"], self.rng)
+            pause = logic.draw_between(profile["pause_min"], profile["pause_max"], self.rng)
             plan["at"] = dt_util.now().timestamp() + pause * 60
 
     def _counted_lights(self, r: dict) -> int:
@@ -547,10 +615,24 @@ class Engine:
                 active_lights.add(light["entity_id"])
         return active_lights
 
+    def _draw_brightness(self, light: dict) -> int | None:
+        """Random brightness in percent, None if not wanted or if the light cannot be dimmed."""
+        if not light.get("random_brightness"):
+            return None
+        state = self.hass.states.get(light["entity_id"])
+        modes = state.attributes.get("supported_color_modes") if state else None
+        if not set(modes or []) - {"onoff", "unknown"}:
+            return None
+        return logic.draw_between(light["brightness_min"], light["brightness_max"], self.rng)
+
     async def _turn_on(self, light: dict, duration: int) -> None:
         rhythm_cfg = self.settings["rhythm"]
         entity_id = light["entity_id"]
-        await self._call_service("light", "turn_on", {"entity_id": entity_id})
+        brightness = self._draw_brightness(light)
+        data = {"entity_id": entity_id}
+        if brightness is not None:
+            data["brightness_pct"] = brightness
+        await self._call_service("light", "turn_on", data)
         wait_s = int(rhythm_cfg.get("confirmation_s", 15))
         for _ in range(wait_s * 2):
             state = self.hass.states.get(entity_id)
@@ -569,7 +651,8 @@ class Engine:
         self._lit_noted.discard(entity_id)
         self._schedule_turn_off(entity_id, end)
         await self._run_action(light.get("on_action"))
-        self._record(f"{light['name']}: on for {duration} min")
+        level = f" at {brightness} %" if brightness is not None else ""
+        self._record(f"{light['name']}: on for {duration} min{level}")
 
     async def _turn_off(self, entity_id: str, record: bool = True) -> None:
         self.active_lights.pop(entity_id, None)
@@ -609,9 +692,26 @@ class Engine:
     async def _light_due(self, entity_id: str) -> None:
         async with self.lock:
             if entity_id in self.active_lights:
-                await self._turn_off(entity_id)
+                await self._turn_off_or_replace(entity_id)
                 self._save()
         self._notify()
+
+    async def _turn_off_or_replace(self, entity_id: str) -> None:
+        """The on time of a light is over: make sure that the minimum number of lights stays on."""
+        r = self.settings
+        now = dt_util.now()
+        light = self.light_by_entity(entity_id)
+        others = self._number_on(r) - (1 if light and light.get("enabled") and self._is_on(entity_id) else 0)
+        if not self.active or not light or others >= self._minimum(r):
+            await self._turn_off(entity_id)
+            return
+        substitutes = self._substitutes(now, r)
+        if substitutes and self._counted_lights(r) >= int(r["rhythm"].get("max_simultaneous", 1)):
+            # The maximum is reached: make room first
+            await self._turn_off(entity_id)
+            await self._turn_on_substitute([s for s in substitutes if s[0]["entity_id"] != entity_id])
+        elif (substitutes and await self._turn_on_substitute(substitutes)) or not self._keep_on(light, now, r):
+            await self._turn_off(entity_id)
 
     async def _stop_simulation(self) -> None:
         returning = self.mode == MODE_AUTO and not self.empty

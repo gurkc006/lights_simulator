@@ -32,7 +32,7 @@ GENERAL_KEYS = {"trigger", "alarm", "away_states", "people", "empty_delay", "sho
 LIGHT_RELOAD_KEYS = ("entity_id", "name", "sensor")
 CLEARABLE = {"alarm", "lux_sensor"}  # settings that can be cleared (None)
 MINIMUMS = {
-    "max_simultaneous": 1,
+    "min_simultaneous": 0, "max_simultaneous": 1,
     "confirmation_s": 1, "cooldown_min": 0, "empty_delay": 0, "lux_duration": 0, "variation": 0,
     "lux_threshold": 0,
 }
@@ -164,6 +164,9 @@ async def ws_settings(hass: HomeAssistant, connection, msg: dict) -> None:
         settings.update(values)
     else:
         settings[msg["section"]].update(values)
+    if settings["rhythm"]["min_simultaneous"] > settings["rhythm"]["max_simultaneous"]:
+        connection.send_error(msg["id"], "invalid", "The minimum number of lights cannot be higher than the maximum")
+        return
     await engine.async_update_settings(settings)
     connection.send_result(msg["id"], _full_state(hass, engine))
 
@@ -218,6 +221,11 @@ LIGHT_SCHEMA = vol.Schema({
     vol.Required("name"): str,
     vol.Optional("enabled", default=True): bool,
     vol.Optional("profile"): vol.All(int, vol.Range(min=0, max=PROFILES_MAX - 1)),
+    vol.Optional("random_brightness", default=False): bool,
+    **{
+        vol.Optional(k, default=default_light("", "", "")[k]): vol.All(vol.Coerce(int), vol.Range(min=1, max=100))
+        for k in ("brightness_min", "brightness_max")
+    },
     vol.Optional("sensor"): vol.Any(None, str),
     vol.Optional("threshold", default=50): vol.Coerce(float),
     vol.Optional("if_lit", default="other"): vol.In(IF_LIT),
@@ -242,6 +250,7 @@ async def ws_light_save(hass: HomeAssistant, connection, msg: dict) -> None:
     except vol.Invalid as err:
         connection.send_error(msg["id"], "invalid", str(err))
         return
+    light["brightness_min"], light["brightness_max"] = sorted((light["brightness_min"], light["brightness_max"]))
     if not light["entity_id"].startswith("light."):
         connection.send_error(msg["id"], "invalid", "The entity must be a light (light.*)")
         return

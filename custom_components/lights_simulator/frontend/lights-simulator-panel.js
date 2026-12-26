@@ -157,7 +157,7 @@ class LightsSimulatorPanel extends HTMLElement {
           const existing = this._data.settings.lights.find((l) => l.id === d.value);
           this._light = existing
             ? JSON.parse(JSON.stringify(existing))
-            : { entity_id: "", name: "", enabled: true, profile: this._data.settings.profiles[0].id, sensor: null, threshold: 50, if_lit: "other",
+            : { entity_id: "", name: "", enabled: true, profile: this._data.settings.profiles[0].id, random_brightness: false, brightness_min: 40, brightness_max: 80, sensor: null, threshold: 50, if_lit: "other",
                 lit_action: null, turn_off_if_lit: false, on_action: null, off_action: null, keep_on_return: false };
           this._render();
           break;
@@ -500,7 +500,7 @@ class LightsSimulatorPanel extends HTMLElement {
       return `<tr>
         <td><strong>${esc(l.name)}</strong><span class="ent">${esc(l.entity_id)}</span></td>
         <td><span class="tag ${l.enabled ? "yes" : "no"}">${l.enabled ? "Yes" : "No"}</span></td>
-        <td>${esc(this._profileName(l.profile))}</td>
+        <td>${esc(this._profileName(l.profile))}${l.random_brightness ? `<span class="ent">${esc(l.brightness_min)}–${esc(l.brightness_max)} % brightness</span>` : ""}</td>
         <td>${l.sensor ? esc(l.sensor) : "None"}${lux ? `<span class="ent">currently ${esc(lux)}</span>` : ""}</td>
         <td class="nowrap">${l.sensor ? `${esc(l.threshold)} lx` : "—"}</td>
         <td>${esc(action)}</td>
@@ -602,6 +602,18 @@ class LightsSimulatorPanel extends HTMLElement {
       </div>`;
   }
 
+  // Random brightness, only offered for lights that can be dimmed
+  _brightnessFields(l, checkboxRow) {
+    if (!l.entity_id) return "";
+    const modes = this._hass.states[l.entity_id]?.attributes?.supported_color_modes || [];
+    const dimmable = modes.some((m) => !["onoff", "unknown"].includes(m));
+    if (!dimmable && !l.random_brightness) return `<div class="info">Random brightness is not available: this light cannot be dimmed.</div>`;
+    const field = (key, label) => `<div class="row"><label for="${key}">${label}</label><span><input id="${key}" type="number" min="1" max="100" data-light="${key}" value="${esc(l[key])}"> %</span></div>`;
+    return checkboxRow("random_brightness", "Random brightness each time it turns on") +
+      (l.random_brightness ? field("brightness_min", "Minimum brightness") + field("brightness_max", "Maximum brightness") : "") +
+      (l.random_brightness && !dimmable ? `<div class="info">This light currently reports that it cannot be dimmed; it is turned on normally.</div>` : "");
+  }
+
   _lightDialog() {
     const l = this._light;
     const lightEntities = this._entities((e) => e.entity_id.startsWith("light."));
@@ -625,6 +637,7 @@ class LightsSimulatorPanel extends HTMLElement {
             ${checkboxRow("enabled", "Used by the simulator")}
             <div class="row"><label for="light-profile">Profile</label><select id="light-profile" data-light="profile">${this._data.settings.profiles.map((p) => `<option value="${p.id}" ${p.id === l.profile ? "selected" : ""}>${p.id} · ${esc(p.name)}</option>`).join("")}</select></div>
             ${profile ? `<div class="info">On ${this._range(profile, "on")}, then off ${this._range(profile, "pause")}.</div>` : ""}
+            ${this._brightnessFields(l, checkboxRow)}
           </div>
           <div class="dsec gray">
             <h3>Room brightness (optional)</h3>
@@ -683,7 +696,9 @@ class LightsSimulatorPanel extends HTMLElement {
       <section class="card">
         <h2>Rhythm</h2>
         <p class="subtitle">On times and pauses are set per profile in the “Profiles” tab.</p>
+        ${this._field("Minimum lights on at the same time", "rhythm", "min_simultaneous", "number", rhythmCfg.min_simultaneous)}
         ${this._field("Maximum lights on at the same time", "rhythm", "max_simultaneous", "number", rhythmCfg.max_simultaneous)}
+        ${this._info("0 = no minimum. All lights of the simulator that are on count toward the minimum. It can only be kept while enough lights are available: in the period of their profile, responding and in a dark room.")}
       </section>
       <section class="card">
         <h2>Light check</h2>
