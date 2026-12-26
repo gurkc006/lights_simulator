@@ -1,4 +1,4 @@
-"""Commandes websocket utilisées par le panneau et la carte."""
+"""Websocket commands used by the panel and the card."""
 
 from __future__ import annotations
 
@@ -11,327 +11,327 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
-from .const import BORNES, DECLENCHEURS, DOMAIN, MODES, SI_ECLAIREE, lampe_par_defaut, reglages_par_defaut
-from .engine import Moteur
+from .const import BOUNDARIES, TRIGGERS, DOMAIN, MODES, IF_LIT, default_light, default_settings
+from .engine import Engine
 
-SECTIONS_SIMPLES = {"soir", "matin", "rythme"}
-CLES_GENERALES = {"declencheur", "alarme", "etats_absence", "personnes", "delai_vide", "barre_laterale"}
-CLES_LAMPE_RECHARGE = ("entity_id", "nom", "capteur")
-EFFACABLES = {"alarme", "lux_capteur"}  # réglages qu'on peut vider (None)
+SIMPLE_SECTIONS = {"evening", "morning", "rhythm"}
+GENERAL_KEYS = {"trigger", "alarm", "away_states", "people", "empty_delay", "show_in_sidebar"}
+LIGHT_RELOAD_KEYS = ("entity_id", "name", "sensor")
+CLEARABLE = {"alarm", "lux_sensor"}  # settings that can be cleared (None)
 MINIMUMS = {
-    "simultanees": 1, "allumage_min": 1, "allumage_max": 1, "pause_min": 1, "pause_max": 1,
-    "confirmation_s": 1, "ecart_min": 0, "delai_vide": 0, "lux_duree": 0, "variation": 0,
-    "lux_seuil": 0,
+    "max_simultaneous": 1, "on_min": 1, "on_max": 1, "pause_min": 1, "pause_max": 1,
+    "confirmation_s": 1, "cooldown_min": 0, "empty_delay": 0, "lux_duration": 0, "variation": 0,
+    "lux_threshold": 0,
 }
 
 
-def _valeurs_propres(section: str, valeurs: dict) -> dict:
-    """Vérifie et convertit les valeurs envoyées par le panneau, d'après les réglages par défaut.
+def _clean_values(section: str, values: dict) -> dict:
+    """Check and convert the values sent by the panel, based on the default settings.
 
-    Un champ numérique ou horaire vidé (None) est ignoré : l'ancienne valeur est gardée.
+    A cleared number or time field (None) is ignored: the old value is kept.
     """
-    defauts = reglages_par_defaut()
-    modele = {k: defauts[k] for k in CLES_GENERALES} if section == "general" else defauts[section]
-    propres: dict = {}
-    for cle, val in valeurs.items():
-        if cle not in modele:
-            raise vol.Invalid(f"Unknown setting: {cle}")
-        defaut = modele[cle]
+    defaults = default_settings()
+    template = {k: defaults[k] for k in GENERAL_KEYS} if section == "general" else defaults[section]
+    clean: dict = {}
+    for key, val in values.items():
+        if key not in template:
+            raise vol.Invalid(f"Unknown setting: {key}")
+        default = template[key]
         if val is None:
-            if cle in EFFACABLES:
-                propres[cle] = None
+            if key in CLEARABLE:
+                clean[key] = None
             continue
-        if cle == "declencheur" and val not in DECLENCHEURS:
+        if key == "trigger" and val not in TRIGGERS:
             raise vol.Invalid("Invalid trigger")
-        if cle in ("debut_mode", "fin_mode") and val not in BORNES:
-            raise vol.Invalid(f"Invalid {cle}")
-        if isinstance(defaut, bool):
-            propres[cle] = bool(val)
-        elif isinstance(defaut, int):
-            propres[cle] = max(MINIMUMS.get(cle, -10_000), int(vol.Coerce(float)(val)))
-        elif isinstance(defaut, float):
-            propres[cle] = vol.Coerce(float)(val)
-        elif isinstance(defaut, list):
+        if key in ("start_mode", "end_mode") and val not in BOUNDARIES:
+            raise vol.Invalid(f"Invalid {key}")
+        if isinstance(default, bool):
+            clean[key] = bool(val)
+        elif isinstance(default, int):
+            clean[key] = max(MINIMUMS.get(key, -10_000), int(vol.Coerce(float)(val)))
+        elif isinstance(default, float):
+            clean[key] = vol.Coerce(float)(val)
+        elif isinstance(default, list):
             if not isinstance(val, list):
-                raise vol.Invalid(f"{cle} must be a list")
-            propres[cle] = sorted({int(v) for v in val if 0 <= int(v) <= 6}) if cle == "jours" else [str(v) for v in val]
+                raise vol.Invalid(f"{key} must be a list")
+            clean[key] = sorted({int(v) for v in val if 0 <= int(v) <= 6}) if key == "days" else [str(v) for v in val]
         else:
-            propres[cle] = str(val)
-    return propres
+            clean[key] = str(val)
+    return clean
 
 
-def _moteur(hass: HomeAssistant) -> Moteur | None:
-    moteurs = hass.data.get(DOMAIN) or {}
-    return next(iter(moteurs.values()), None)
+def _engine(hass: HomeAssistant) -> Engine | None:
+    engines = hass.data.get(DOMAIN) or {}
+    return next(iter(engines.values()), None)
 
 
-def _sans_moteur(connection, msg) -> None:
-    connection.send_error(msg["id"], "non_configure", "Lights Simulator is not set up")
+def _no_engine(connection, msg) -> None:
+    connection.send_error(msg["id"], "not_configured", "Lights Simulator is not set up")
 
 
-def _resume_sauvegardes(moteur: Moteur) -> list[dict]:
+def _backup_summary(engine: Engine) -> list[dict]:
     return [
-        {"id": s["id"], "nom": s["nom"], "date": s["date"], "version": s.get("version"),
-         "lampes": len(s["reglages"].get("lampes", []))}
-        for s in moteur.sauvegardes
+        {"id": s["id"], "name": s["name"], "date": s["date"], "version": s.get("version"),
+         "lights": len(s["settings"].get("lights", []))}
+        for s in engine.backups
     ]
 
 
-def _etat_complet(hass: HomeAssistant, moteur: Moteur) -> dict:
-    registre = er.async_get(hass)
-    entites = []
-    for entree in er.async_entries_for_config_entry(registre, moteur.entry.entry_id):
-        etat = hass.states.get(entree.entity_id)
-        entites.append({
-            "entity_id": entree.entity_id,
-            "nom": entree.name or entree.original_name,
-            "etat": etat.state if etat else None,
+def _full_state(hass: HomeAssistant, engine: Engine) -> dict:
+    registry = er.async_get(hass)
+    entities = []
+    for reg_entry in er.async_entries_for_config_entry(registry, engine.entry.entry_id):
+        state = hass.states.get(reg_entry.entity_id)
+        entities.append({
+            "entity_id": reg_entry.entity_id,
+            "name": reg_entry.name or reg_entry.original_name,
+            "state": state.state if state else None,
         })
     return {
-        "reglages": moteur.reglages,
-        "instantane": moteur.instantane(),
-        "sauvegardes": _resume_sauvegardes(moteur),
-        "entites": sorted(entites, key=lambda e: e["entity_id"]),
+        "settings": engine.settings,
+        "snapshot": engine.snapshot(),
+        "backups": _backup_summary(engine),
+        "entities": sorted(entities, key=lambda e: e["entity_id"]),
     }
 
 
 @callback
-def async_enregistrer(hass: HomeAssistant) -> None:
-    """Enregistre les commandes (une fois par démarrage)."""
-    for commande in (
-        ws_etat, ws_mode, ws_reglages, ws_lampe_enregistrer, ws_lampe_supprimer, ws_lampe_tester,
-        ws_sauvegarde_creer, ws_sauvegarde_supprimer, ws_sauvegarde_restaurer, ws_exporter, ws_importer,
+def async_register(hass: HomeAssistant) -> None:
+    """Register the commands (once per start)."""
+    for command in (
+        ws_state, ws_mode, ws_settings, ws_light_save, ws_light_delete, ws_light_test,
+        ws_backup_create, ws_backup_delete, ws_backup_restore, ws_export, ws_import,
     ):
-        websocket_api.async_register_command(hass, commande)
+        websocket_api.async_register_command(hass, command)
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/etat"})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/state"})
 @callback
-def ws_etat(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Réglages, état courant, sauvegardes et entités."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+def ws_state(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Settings, current state, backups and entities."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    connection.send_result(msg["id"], _etat_complet(hass, moteur))
+    connection.send_result(msg["id"], _full_state(hass, engine))
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/mode", vol.Required("mode"): vol.In(MODES)})
 @websocket_api.async_response
 async def ws_mode(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Change le mode (accessible à tous les utilisateurs, comme le sélecteur)."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+    """Change the mode (available to all users, like the selector)."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    await moteur.async_changer_mode(msg["mode"])
-    connection.send_result(msg["id"], _etat_complet(hass, moteur))
+    await engine.async_change_mode(msg["mode"])
+    connection.send_result(msg["id"], _full_state(hass, engine))
 
 
 @websocket_api.websocket_command({
-    vol.Required("type"): f"{DOMAIN}/reglages",
-    vol.Required("section"): vol.In(sorted(SECTIONS_SIMPLES | {"general"})),
-    vol.Required("valeurs"): dict,
+    vol.Required("type"): f"{DOMAIN}/settings",
+    vol.Required("section"): vol.In(sorted(SIMPLE_SECTIONS | {"general"})),
+    vol.Required("values"): dict,
 })
 @websocket_api.async_response
-async def ws_reglages(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Modifie une partie des réglages (général, soir, matin, rythme)."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+async def ws_settings(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Change part of the settings (general, evening, morning, rhythm)."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    reglages = moteur.reglages
+    settings = engine.settings
     try:
-        valeurs = _valeurs_propres(msg["section"], msg["valeurs"])
+        values = _clean_values(msg["section"], msg["values"])
     except (vol.Invalid, ValueError, TypeError) as err:
-        connection.send_error(msg["id"], "invalide", str(err))
+        connection.send_error(msg["id"], "invalid", str(err))
         return
     if msg["section"] == "general":
-        reglages.update(valeurs)
+        settings.update(values)
     else:
-        reglages[msg["section"]].update(valeurs)
-    await moteur.async_maj_reglages(reglages)
-    connection.send_result(msg["id"], _etat_complet(hass, moteur))
+        settings[msg["section"]].update(values)
+    await engine.async_update_settings(settings)
+    connection.send_result(msg["id"], _full_state(hass, engine))
 
 
-SCHEMA_LAMPE = vol.Schema({
+LIGHT_SCHEMA = vol.Schema({
     vol.Optional("id"): str,
     vol.Required("entity_id"): str,
-    vol.Required("nom"): str,
-    vol.Optional("utilisee", default=True): bool,
-    vol.Optional("poids", default=3): vol.All(vol.Coerce(int), vol.Range(min=0, max=5)),
-    vol.Optional("capteur"): vol.Any(None, str),
-    vol.Optional("seuil", default=50): vol.Coerce(float),
-    vol.Optional("si_eclairee", default="autre"): vol.In(SI_ECLAIREE),
-    vol.Optional("action_eclairee"): vol.Any(None, str),
-    vol.Optional("eteindre_si_eclairee", default=False): bool,
-    vol.Optional("action_allumage"): vol.Any(None, str),
-    vol.Optional("action_extinction"): vol.Any(None, str),
-    vol.Optional("garder_retour", default=False): bool,
+    vol.Required("name"): str,
+    vol.Optional("enabled", default=True): bool,
+    vol.Optional("weight", default=3): vol.All(vol.Coerce(int), vol.Range(min=0, max=5)),
+    vol.Optional("sensor"): vol.Any(None, str),
+    vol.Optional("threshold", default=50): vol.Coerce(float),
+    vol.Optional("if_lit", default="other"): vol.In(IF_LIT),
+    vol.Optional("lit_action"): vol.Any(None, str),
+    vol.Optional("turn_off_if_lit", default=False): bool,
+    vol.Optional("on_action"): vol.Any(None, str),
+    vol.Optional("off_action"): vol.Any(None, str),
+    vol.Optional("keep_on_return", default=False): bool,
 }, extra=vol.REMOVE_EXTRA)
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/lampe_enregistrer", vol.Required("lampe"): dict})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/light_save", vol.Required("light"): dict})
 @websocket_api.async_response
-async def ws_lampe_enregistrer(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Ajoute ou modifie une lampe."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+async def ws_light_save(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Add or change a light."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
     try:
-        lampe = SCHEMA_LAMPE({k: v for k, v in msg["lampe"].items() if v is not None or k in ("capteur", "action_eclairee", "action_allumage", "action_extinction")})
+        light = LIGHT_SCHEMA({k: v for k, v in msg["light"].items() if v is not None or k in ("sensor", "lit_action", "on_action", "off_action")})
     except vol.Invalid as err:
-        connection.send_error(msg["id"], "invalide", str(err))
+        connection.send_error(msg["id"], "invalid", str(err))
         return
-    if not lampe["entity_id"].startswith("light."):
-        connection.send_error(msg["id"], "invalide", "The entity must be a light (light.*)")
+    if not light["entity_id"].startswith("light."):
+        connection.send_error(msg["id"], "invalid", "The entity must be a light (light.*)")
         return
-    reglages = moteur.reglages
-    lampes = reglages["lampes"]
-    existante = next((l for l in lampes if l["id"] == lampe.get("id")), None)
-    if any(l["entity_id"] == lampe["entity_id"] and l is not existante for l in lampes):
-        connection.send_error(msg["id"], "doublon", "This light is already in the list")
+    settings = engine.settings
+    lights = settings["lights"]
+    existing = next((l for l in lights if l["id"] == light.get("id")), None)
+    if any(l["entity_id"] == light["entity_id"] and l is not existing for l in lights):
+        connection.send_error(msg["id"], "duplicate", "This light is already in the list")
         return
-    if existante is None:
-        base = slugify(lampe["nom"]) or "lampe"
-        ids, lampe_id, n = {l["id"] for l in lampes}, base, 2
-        while lampe_id in ids:
-            lampe_id, n = f"{base}_{n}", n + 1
-        nouvelle = lampe_par_defaut(lampe_id, lampe["entity_id"], lampe["nom"])
-        nouvelle.update({k: v for k, v in lampe.items() if k != "id"})
-        lampes.append(nouvelle)
-        recharger = True
+    if existing is None:
+        base = slugify(light["name"]) or "light"
+        ids, light_id, n = {l["id"] for l in lights}, base, 2
+        while light_id in ids:
+            light_id, n = f"{base}_{n}", n + 1
+        new_light = default_light(light_id, light["entity_id"], light["name"])
+        new_light.update({k: v for k, v in light.items() if k != "id"})
+        lights.append(new_light)
+        reload = True
     else:
-        recharger = any(existante.get(k) != lampe.get(k) for k in CLES_LAMPE_RECHARGE)
-        existante.update({k: v for k, v in lampe.items() if k != "id"})
-    await moteur.async_maj_reglages(reglages, recharger=recharger)
-    connection.send_result(msg["id"], {"recharge": recharger})
+        reload = any(existing.get(k) != light.get(k) for k in LIGHT_RELOAD_KEYS)
+        existing.update({k: v for k, v in light.items() if k != "id"})
+    await engine.async_update_settings(settings, reload=reload)
+    connection.send_result(msg["id"], {"reloaded": reload})
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/lampe_supprimer", vol.Required("lampe_id"): str})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/light_delete", vol.Required("light_id"): str})
 @websocket_api.async_response
-async def ws_lampe_supprimer(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Retire une lampe (et ses entités)."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+async def ws_light_delete(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Remove a light (and its entities)."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    reglages = moteur.reglages
-    lampe_id = msg["lampe_id"]
-    lampe = next((l for l in reglages["lampes"] if l["id"] == lampe_id), None)
-    if lampe is None:
-        connection.send_error(msg["id"], "introuvable", "Light not found")
+    settings = engine.settings
+    light_id = msg["light_id"]
+    light = next((l for l in settings["lights"] if l["id"] == light_id), None)
+    if light is None:
+        connection.send_error(msg["id"], "not_found", "Light not found")
         return
-    reglages["lampes"] = [l for l in reglages["lampes"] if l["id"] != lampe_id]
-    registre = er.async_get(hass)
-    prefixe = f"{moteur.entry.entry_id}_lampe_"
-    for entree in er.async_entries_for_config_entry(registre, moteur.entry.entry_id):
-        if entree.unique_id.startswith(prefixe) and entree.unique_id[len(prefixe):].rsplit("_", 1)[0] == lampe_id:
-            registre.async_remove(entree.entity_id)
-    await moteur.async_maj_reglages(reglages, recharger=True)
-    connection.send_result(msg["id"], {"recharge": True})
+    settings["lights"] = [l for l in settings["lights"] if l["id"] != light_id]
+    registry = er.async_get(hass)
+    prefix = f"{engine.entry.entry_id}_light_"
+    for reg_entry in er.async_entries_for_config_entry(registry, engine.entry.entry_id):
+        if reg_entry.unique_id.startswith(prefix) and reg_entry.unique_id[len(prefix):].rsplit("_", 1)[0] == light_id:
+            registry.async_remove(reg_entry.entity_id)
+    await engine.async_update_settings(settings, reload=True)
+    connection.send_result(msg["id"], {"reloaded": True})
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/lampe_tester", vol.Required("lampe_id"): str})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/light_test", vol.Required("light_id"): str})
 @websocket_api.async_response
-async def ws_lampe_tester(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Allume la lampe 2 minutes pour vérifier qu'elle répond."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+async def ws_light_test(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Turn the light on for 2 minutes to check that it responds."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    await moteur.async_tester_lampe(msg["lampe_id"])
-    connection.send_result(msg["id"], _etat_complet(hass, moteur))
+    await engine.async_test_light(msg["light_id"])
+    connection.send_result(msg["id"], _full_state(hass, engine))
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/sauvegarde_creer", vol.Optional("nom"): str})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/backup_create", vol.Optional("name"): str})
 @websocket_api.async_response
-async def ws_sauvegarde_creer(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Garde une copie de la configuration dans Home Assistant."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+async def ws_backup_create(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Keep a copy of the configuration in Home Assistant."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    await moteur.async_creer_sauvegarde(msg.get("nom"))
-    connection.send_result(msg["id"], _etat_complet(hass, moteur))
+    await engine.async_create_backup(msg.get("name"))
+    connection.send_result(msg["id"], _full_state(hass, engine))
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/sauvegarde_supprimer", vol.Required("sauvegarde_id"): str})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/backup_delete", vol.Required("backup_id"): str})
 @websocket_api.async_response
-async def ws_sauvegarde_supprimer(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Supprime une sauvegarde."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+async def ws_backup_delete(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Delete a backup."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    await moteur.async_supprimer_sauvegarde(msg["sauvegarde_id"])
-    connection.send_result(msg["id"], _etat_complet(hass, moteur))
+    await engine.async_delete_backup(msg["backup_id"])
+    connection.send_result(msg["id"], _full_state(hass, engine))
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/sauvegarde_restaurer", vol.Required("sauvegarde_id"): str})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/backup_restore", vol.Required("backup_id"): str})
 @websocket_api.async_response
-async def ws_sauvegarde_restaurer(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Restaure une sauvegarde (une copie de la configuration actuelle est faite avant)."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+async def ws_backup_restore(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Restore a backup (the current configuration is copied first)."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    sauvegarde = next((s for s in moteur.sauvegardes if s["id"] == msg["sauvegarde_id"]), None)
-    if sauvegarde is None:
-        connection.send_error(msg["id"], "introuvable", "Backup not found")
+    backup = next((s for s in engine.backups if s["id"] == msg["backup_id"]), None)
+    if backup is None:
+        connection.send_error(msg["id"], "not_found", "Backup not found")
         return
-    await moteur.async_restaurer(copy.deepcopy(sauvegarde["reglages"]), f"restore of “{sauvegarde['nom']}”")
-    connection.send_result(msg["id"], {"recharge": True})
+    await engine.async_restore(copy.deepcopy(backup["settings"]), f"restore of “{backup['name']}”")
+    connection.send_result(msg["id"], {"reloaded": True})
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/exporter", vol.Optional("sauvegarde_id"): str})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/export", vol.Optional("backup_id"): str})
 @callback
-def ws_exporter(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Configuration actuelle (ou d'une sauvegarde) au format fichier."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+def ws_export(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Current configuration (or that of a backup) in file format."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
-    donnees = moteur.exporter()
-    if msg.get("sauvegarde_id"):
-        sauvegarde = next((s for s in moteur.sauvegardes if s["id"] == msg["sauvegarde_id"]), None)
-        if sauvegarde is None:
-            connection.send_error(msg["id"], "introuvable", "Backup not found")
+    data = engine.export()
+    if msg.get("backup_id"):
+        backup = next((s for s in engine.backups if s["id"] == msg["backup_id"]), None)
+        if backup is None:
+            connection.send_error(msg["id"], "not_found", "Backup not found")
             return
-        donnees.update(date=sauvegarde["date"], nom=sauvegarde["nom"], reglages=sauvegarde["reglages"])
-    connection.send_result(msg["id"], donnees)
+        data.update(date=backup["date"], name=backup["name"], settings=backup["settings"])
+    connection.send_result(msg["id"], data)
 
 
-def valider_fichier(donnees: Any) -> dict:
-    """Vérifie un fichier de configuration importé ; retourne ses réglages."""
-    if not isinstance(donnees, dict) or donnees.get("integration") != DOMAIN:
+def validate_file(data: Any) -> dict:
+    """Check an imported configuration file; return its settings."""
+    if not isinstance(data, dict) or data.get("integration") != DOMAIN:
         raise vol.Invalid("This file is not a Lights Simulator configuration")
-    reglages = donnees.get("reglages")
-    if not isinstance(reglages, dict) or not isinstance(reglages.get("lampes", []), list):
+    settings = data.get("settings")
+    if not isinstance(settings, dict) or not isinstance(settings.get("lights", []), list):
         raise vol.Invalid("Incomplete file: settings missing")
     ids = set()
-    for lampe in reglages.get("lampes", []):
-        if not isinstance(lampe, dict) or not str(lampe.get("entity_id", "")).startswith("light."):
+    for light in settings.get("lights", []):
+        if not isinstance(light, dict) or not str(light.get("entity_id", "")).startswith("light."):
             raise vol.Invalid("Invalid file: a light has no light entity")
-        if not lampe.get("id") or lampe["id"] in ids:
+        if not light.get("id") or light["id"] in ids:
             raise vol.Invalid("Invalid file: missing or duplicate light IDs")
-        ids.add(lampe["id"])
-    return reglages
+        ids.add(light["id"])
+    return settings
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/importer", vol.Required("donnees"): dict})
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/import", vol.Required("data"): dict})
 @websocket_api.async_response
-async def ws_importer(hass: HomeAssistant, connection, msg: dict) -> None:
-    """Remplace la configuration par celle d'un fichier (copie de sécurité faite avant)."""
-    moteur = _moteur(hass)
-    if moteur is None:
-        _sans_moteur(connection, msg)
+async def ws_import(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Replace the configuration with that of a file (safety copy made first)."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
         return
     try:
-        reglages = valider_fichier(msg["donnees"])
+        settings = validate_file(msg["data"])
     except vol.Invalid as err:
-        connection.send_error(msg["id"], "invalide", str(err))
+        connection.send_error(msg["id"], "invalid", str(err))
         return
-    await moteur.async_restaurer(reglages, "file import")
-    connection.send_result(msg["id"], {"recharge": True})
+    await engine.async_restore(settings, "file import")
+    connection.send_result(msg["id"], {"reloaded": True})

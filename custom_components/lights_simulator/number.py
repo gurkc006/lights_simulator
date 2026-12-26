@@ -1,4 +1,4 @@
-"""Un poids par lampe (0 = jamais, 5 = souvent et longtemps)."""
+"""One weight per light (0 = never, 5 = often and for long)."""
 
 from __future__ import annotations
 
@@ -8,16 +8,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .entity import EntiteLampe
+from .entity import SimulatorLightEntity
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, ajouter: AddEntitiesCallback) -> None:
-    moteur = hass.data[DOMAIN][entry.entry_id]
-    ajouter([Poids(moteur, l) for l in moteur.reglages["lampes"]])
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add_entities: AddEntitiesCallback) -> None:
+    engine = hass.data[DOMAIN][entry.entry_id]
+    add_entities([LightWeight(engine, l) for l in engine.settings["lights"]])
 
 
-class Poids(EntiteLampe, NumberEntity):
-    """Fréquence et durée relatives de la lampe."""
+class LightWeight(SimulatorLightEntity, NumberEntity):
+    """Relative frequency and duration of the light."""
 
     _attr_icon = "mdi:scale-balance"
     _attr_native_min_value = 0
@@ -25,12 +25,12 @@ class Poids(EntiteLampe, NumberEntity):
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, moteur, lampe: dict) -> None:
-        super().__init__(moteur, lampe, "poids", f"{lampe['nom']} weight")
+    def __init__(self, engine, light: dict) -> None:
+        super().__init__(engine, light, "weight", f"{light['name']} weight")
 
     @property
     def native_value(self) -> float:
-        return float((self.lampe or {}).get("poids", 0))
+        return float((self.light or {}).get("weight", 0))
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.maj_lampe(poids=int(value))
+        await self.update_light(weight=int(value))

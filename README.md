@@ -2,7 +2,7 @@
 
 <img src="custom_components/lights_simulator/brand/logo.png" alt="Lights Simulator" width="300">
 
-This is an English translation of [akoonet-homeassistant/lights_simulator](https://github.com/akoonet-homeassistant/lights_simulator) by [@JeromeRoseau](https://github.com/JeromeRoseau). The behavior is unchanged; the interface, entity names and entity IDs are in English. For the French version, use the original project.
+This is an English translation of [akoonet-homeassistant/lights_simulator](https://github.com/akoonet-homeassistant/lights_simulator) by [@JeromeRoseau](https://github.com/JeromeRoseau). The behavior is unchanged; the interface, entities, settings and code are in English. For the French version, use the original project.
 
 Presence simulation for Home Assistant: while the house is empty, Lights Simulator randomly turns your lights on and off in the evening (and optionally in the morning), so it looks like someone is home.
 
@@ -33,6 +33,10 @@ Presence simulation for Home Assistant: while the house is empty, Lights Simulat
 
 Do not install this version alongside the French original: both use the same integration domain (`lights_simulator`).
 
+### Coming from the French version or an earlier version of this fork
+
+Settings, attributes and backup files use English names since version 2026.12.0. Older installations and backup files cannot be carried over: delete the integration in *Settings → Devices & services*, update, restart and add it again.
+
 ### HACS
 
 Searching for "Lights Simulator" in HACS finds the French original. For the English version, add this repository as a custom repository:
@@ -49,7 +53,7 @@ Copy `custom_components/lights_simulator` into the `custom_components` folder of
 
 ## Configuration
 
-The setup flow asks what triggers Auto mode (alarm, people or either) and which lights to use. If it finds a hand-made simulator built from `simulateur_presence_*` helpers, it offers to import its settings (time windows, days, rhythm, weights, mode) without changing them.
+The setup flow asks what triggers Auto mode (alarm, people or either) and which lights to use. If it finds a hand-made simulator built from `simulateur_presence_*` helpers, it offers to import its settings (time windows, days, rhythm, weights, mode) without changing them. These helper names are French because the original project defined them.
 
 Everything else is set in the **Lights Simulator** sidebar panel. Every Home Assistant user can change the settings, not only administrators.
 
@@ -64,7 +68,14 @@ Everything else is set in the **Lights Simulator** sidebar panel. Every Home Ass
 
 ## Screenshots
 
-The screenshots come from the original project and still show the French interface: [Status](docs/screenshots/fonctionnement.png), [Time windows](docs/screenshots/plages.png), [Lights](docs/screenshots/lampes.png), [light form](docs/screenshots/lampe.png), [Rhythm](docs/screenshots/rythme.png), [Backup](docs/screenshots/sauvegarde.png), [Entities](docs/screenshots/entites.png), [setup flow](docs/screenshots/installation.png), [Configure dialog](docs/screenshots/configurer.png), [Lovelace card](docs/screenshots/carte.png). All entities shown are fictitious.
+| | |
+|---|---|
+| **Status**<br>![Status](docs/screenshots/status.png) | **Time windows**<br>![Time windows](docs/screenshots/time-windows.png) |
+| **Lights**<br>![Lights](docs/screenshots/lights.png) | **Light form**<br>![Light form](docs/screenshots/light-form.png) |
+| **Rhythm**<br>![Rhythm](docs/screenshots/rhythm.png) | **Backup**<br>![Backup](docs/screenshots/backup.png) |
+| **Entities**<br>![Entities](docs/screenshots/entities.png) | **Lovelace card**<br>![Card](docs/screenshots/card.png) |
+
+*Rendered with test data; all entities are fictitious.*
 
 ## Entities
 
@@ -77,15 +88,15 @@ The screenshots come from the original project and still show the French interfa
 | `sensor.lights_simulator_status` | Readable status |
 | `sensor.lights_simulator_start` | Actual or planned start time |
 | `sensor.lights_simulator_end_tonight` | End drawn for the evening (timestamp) |
-| `sensor.lights_simulator_lights_on` | Lit lights and remaining time (attribute `lampes`), handy for a badge |
-| `sensor.lights_simulator_last_action` | Last log line (attribute `journal`) |
+| `sensor.lights_simulator_lights_on` | Lit lights and remaining time (attribute `lights`), handy for a badge |
+| `sensor.lights_simulator_last_action` | Last log line (attribute `log`) |
 | `sensor.lights_simulator_sunrise` | Today's sunrise (and tomorrow's once it has passed) |
 | `sensor.lights_simulator_sunset` | Today's sunset (and tomorrow's once it has passed) |
 | `switch.lights_simulator_<light>` | Light used by the simulator |
 | `number.lights_simulator_<light>_weight` | Weight of the light (0 to 5) |
 | `binary_sensor.lights_simulator_<light>_room_lit` | Room already lit (only if a sensor is selected) |
 
-`<light>` is the name of the light when it was added (for example `living_room`). Attribute names stay in French, as in the original.
+`<light>` is the name of the light when it was added (for example `living_room`).
 
 When you set the mode from YAML, put `"Off"` in quotes. Without them, YAML reads it as `false`:
 
@@ -105,7 +116,7 @@ type: custom:lights-simulator-card
 
 The card shows the mode, status, start time, sun, each lit light with its switch-off time ("Kitchen until 15:04 · 38 min") and the last action. The "Open settings" button opens the panel.
 
-Options: `titre` (displayed title), `prefixe` (if you renamed the entities; default `lights_simulator`). The card is loaded automatically, no resource to add.
+Options: `title` (displayed title), `prefix` (if you renamed the entities; default `lights_simulator`). The card is loaded automatically, no resource to add.
 
 ## Removing Lights Simulator from the sidebar
 

@@ -1,4 +1,4 @@
-"""Moteur de Lights Simulator : décide quand allumer et éteindre les lampes."""
+"""Lights Simulator engine: decides when to turn lights on and off."""
 
 from __future__ import annotations
 
@@ -25,755 +25,755 @@ from homeassistant.util import dt as dt_util
 
 from . import logic
 from .const import (
-    BORNE_LUX,
-    DECL_ALARME,
-    DECL_LES_DEUX,
-    DECL_PERSONNES,
+    BOUNDARY_LUX,
+    TRIGGER_ALARM,
+    TRIGGER_EITHER,
+    TRIGGER_PEOPLE,
     DOMAIN,
-    FORMAT_SAUVEGARDE,
-    JOURNAL_MAX,
-    JOURS_LONGS,
-    MODE_ARRET,
+    BACKUP_FORMAT,
+    LOG_MAX,
+    DAY_NAMES,
+    MODE_OFF,
     MODE_AUTO,
-    MODE_FORCE,
-    SAUVEGARDES_MAX,
-    SI_ECLAIREE_ACTION,
-    SI_ECLAIREE_AUTRE,
-    SIGNAL_MAJ,
+    MODE_FORCED,
+    BACKUPS_MAX,
+    IF_LIT_ACTION,
+    IF_LIT_OTHER,
+    SIGNAL_UPDATE,
     VERSION,
-    lampe_par_defaut,
-    reglages_par_defaut,
+    default_light,
+    default_settings,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-INDISPONIBLE = ("unknown", "unavailable", "", None)
-INTERVALLE = timedelta(seconds=30)
+UNAVAILABLE = ("unknown", "unavailable", "", None)
+INTERVAL = timedelta(seconds=30)
 
 
-def fusion(defaut: Any, valeur: Any) -> Any:
-    """Complète des réglages avec les valeurs par défaut (récursif sur les dict)."""
-    if isinstance(defaut, dict) and isinstance(valeur, dict):
-        res = copy.deepcopy(defaut)
-        for cle, val in valeur.items():
-            res[cle] = fusion(defaut.get(cle), val) if cle in defaut else copy.deepcopy(val)
+def merge(default: Any, value: Any) -> Any:
+    """Complete settings with the default values (recursive on dicts)."""
+    if isinstance(default, dict) and isinstance(value, dict):
+        res = copy.deepcopy(default)
+        for key, val in value.items():
+            res[key] = merge(default.get(key), val) if key in default else copy.deepcopy(val)
         return res
-    if valeur is None:
-        return copy.deepcopy(defaut)
-    return copy.deepcopy(valeur)
+    if value is None:
+        return copy.deepcopy(default)
+    return copy.deepcopy(value)
 
 
-class Moteur:
-    """État et logique d'une instance de Lights Simulator."""
+class Engine:
+    """State and logic of a Lights Simulator instance."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
         self.store: Store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
         self.rng = random.Random()
-        self.verrou = asyncio.Lock()
-        self._desabonnements: list = []
-        self._minuteries: dict[str, Any] = {}
+        self.lock = asyncio.Lock()
+        self._unsubscribers: list = []
+        self._timers: dict[str, Any] = {}
 
-        # État persistant
+        # Persistent state
         self.mode: str = MODE_AUTO
-        self.allumees: dict[str, float] = {}
-        self.echecs: dict[str, float] = {}
-        self.fins: dict[str, float] = {}
-        self.lux_soir: dict[str, float] = {}
-        self.lux_matin: dict[str, float] = {}
-        self.lux_sous_depuis: float | None = None
-        self.journal: list[dict] = []
-        self.demarree: float | None = None
-        self.prochain: float = 0
-        self.vide: bool = False
-        self.arme_depuis: float | None = None
-        self.actif: bool = False
-        self.sauvegardes: list[dict] = []
+        self.active_lights: dict[str, float] = {}
+        self.failures: dict[str, float] = {}
+        self.ends: dict[str, float] = {}
+        self.lux_evening: dict[str, float] = {}
+        self.lux_morning: dict[str, float] = {}
+        self.lux_below_since: float | None = None
+        self.log: list[dict] = []
+        self.started_at: float | None = None
+        self.next_at: float = 0
+        self.empty: bool = False
+        self.away_since: float | None = None
+        self.active: bool = False
+        self.backups: list[dict] = []
 
-        # État calculé
-        self.plage: bool = False
-        self.fin_seance: datetime | None = None
-        self.type_seance: str | None = None
+        # Computed state
+        self.in_window: bool = False
+        self.session_end: datetime | None = None
+        self.session_type: str | None = None
 
-    # ------------------------------------------------------------------ réglages
+    # ------------------------------------------------------------------ settings
 
     @property
-    def reglages(self) -> dict:
-        """Réglages complets (options de l'entrée complétées par les défauts, lampes comprises)."""
-        reglages = fusion(reglages_par_defaut(), dict(self.entry.options))
-        reglages["lampes"] = [
-            fusion(lampe_par_defaut(l.get("id", ""), l.get("entity_id", ""), l.get("nom") or l.get("entity_id", "")), l)
-            for l in reglages.get("lampes") or []
+    def settings(self) -> dict:
+        """Full settings (entry options completed with the defaults, lights included)."""
+        settings = merge(default_settings(), dict(self.entry.options))
+        settings["lights"] = [
+            merge(default_light(l.get("id", ""), l.get("entity_id", ""), l.get("name") or l.get("entity_id", "")), l)
+            for l in settings.get("lights") or []
             if isinstance(l, dict)
         ]
-        return reglages
+        return settings
 
-    def lampe(self, lampe_id: str) -> dict | None:
-        """Réglages d'une lampe par son identifiant."""
-        return next((l for l in self.reglages["lampes"] if l["id"] == lampe_id), None)
+    def light(self, light_id: str) -> dict | None:
+        """Settings of a light by its ID."""
+        return next((l for l in self.settings["lights"] if l["id"] == light_id), None)
 
-    def lampe_par_entite(self, entity_id: str) -> dict | None:
-        """Réglages d'une lampe par son entité lumière."""
-        return next((l for l in self.reglages["lampes"] if l["entity_id"] == entity_id), None)
+    def light_by_entity(self, entity_id: str) -> dict | None:
+        """Settings of a light by its light entity."""
+        return next((l for l in self.settings["lights"] if l["entity_id"] == entity_id), None)
 
-    async def async_maj_reglages(self, nouveaux: dict, recharger: bool = False) -> None:
-        """Enregistre de nouveaux réglages ; recharge l'intégration si les lampes changent."""
-        anciens = self.reglages
-        suivies_avant = self._entites_suivies()
-        self.hass.config_entries.async_update_entry(self.entry, options=nouveaux)
-        recharger = recharger or self._entites_suivies() != suivies_avant
-        if (anciens["soir"].get("fin"), anciens["soir"].get("variation")) != (
-            nouveaux.get("soir", {}).get("fin"),
-            nouveaux.get("soir", {}).get("variation"),
+    async def async_update_settings(self, new: dict, reload: bool = False) -> None:
+        """Save new settings; reload the integration if the lights change."""
+        old = self.settings
+        tracked_before = self._tracked_entities()
+        self.hass.config_entries.async_update_entry(self.entry, options=new)
+        reload = reload or self._tracked_entities() != tracked_before
+        if (old["evening"].get("end"), old["evening"].get("variation")) != (
+            new.get("evening", {}).get("end"),
+            new.get("evening", {}).get("variation"),
         ):
-            self._oublier_fins_futures()
-        if recharger:
-            await self._sauver_maintenant()
+            self._forget_future_ends()
+        if reload:
+            await self._save_now()
             self.hass.async_create_task(self.hass.config_entries.async_reload(self.entry.entry_id))
             return
-        await self.async_evaluer()
+        await self.async_evaluate()
 
-    def _oublier_fins_futures(self) -> None:
-        """Après un changement de fin ou de variation, retire les tirages pas encore commencés."""
-        maintenant = dt_util.now().timestamp()
-        en_cours = self.fin_seance.timestamp() if self.fin_seance and self.type_seance == "soir" else None
-        self.fins = {j: t for j, t in self.fins.items() if t <= maintenant or t == en_cours}
+    def _forget_future_ends(self) -> None:
+        """After a change of end or variation, drop draws that have not started yet."""
+        now = dt_util.now().timestamp()
+        current = self.session_end.timestamp() if self.session_end and self.session_type == "evening" else None
+        self.ends = {j: t for j, t in self.ends.items() if t <= now or t == current}
 
-    # ---------------------------------------------------------------- démarrage
+    # ---------------------------------------------------------------- startup
 
-    async def async_demarrer(self) -> None:
-        """Charge l'état sauvegardé et branche les écoutes."""
-        donnees = await self.store.async_load() or {}
-        self.mode = donnees.get("mode", self.entry.data.get("mode_initial", MODE_AUTO))
-        self.allumees = donnees.get("allumees", {})
-        self.echecs = donnees.get("echecs", {})
-        self.fins = donnees.get("fins", {})
-        self.lux_soir = donnees.get("lux_soir", {})
-        self.lux_matin = donnees.get("lux_matin", {})
-        self.lux_sous_depuis = donnees.get("lux_sous_depuis")
-        self.journal = donnees.get("journal", [])
-        self.demarree = donnees.get("demarree")
-        self.prochain = donnees.get("prochain", 0)
-        self.vide = donnees.get("vide", False)
-        self.arme_depuis = donnees.get("arme_depuis")
-        self.actif = donnees.get("actif", False)
-        self.sauvegardes = donnees.get("sauvegardes", [])
+    async def async_start(self) -> None:
+        """Load the saved state and attach the listeners."""
+        data = await self.store.async_load() or {}
+        self.mode = data.get("mode", self.entry.data.get("initial_mode", MODE_AUTO))
+        self.active_lights = data.get("active_lights", {})
+        self.failures = data.get("failures", {})
+        self.ends = data.get("ends", {})
+        self.lux_evening = data.get("lux_evening", {})
+        self.lux_morning = data.get("lux_morning", {})
+        self.lux_below_since = data.get("lux_below_since")
+        self.log = data.get("log", [])
+        self.started_at = data.get("started_at")
+        self.next_at = data.get("next_at", 0)
+        self.empty = data.get("empty", False)
+        self.away_since = data.get("away_since")
+        self.active = data.get("active", False)
+        self.backups = data.get("backups", [])
 
-        for entity_id, fin in list(self.allumees.items()):
-            self._programmer_extinction(entity_id, fin)
+        for entity_id, end in list(self.active_lights.items()):
+            self._schedule_turn_off(entity_id, end)
 
-        self._desabonnements.append(
-            async_track_time_interval(self.hass, self._sur_intervalle, INTERVALLE)
+        self._unsubscribers.append(
+            async_track_time_interval(self.hass, self._on_interval, INTERVAL)
         )
-        a_suivre = self._entites_suivies()
-        if a_suivre:
-            self._desabonnements.append(
-                async_track_state_change_event(self.hass, a_suivre, self._sur_changement)
+        to_track = self._tracked_entities()
+        if to_track:
+            self._unsubscribers.append(
+                async_track_state_change_event(self.hass, to_track, self._on_change)
             )
 
         if self.hass.state is CoreState.running:
-            self.hass.async_create_task(self.async_evaluer())
+            self.hass.async_create_task(self.async_evaluate())
         else:
-            self._desabonnements.append(
-                self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._sur_demarrage_ha)
+            self._unsubscribers.append(
+                self.hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, self._on_ha_started)
             )
 
-    async def async_arreter(self) -> None:
-        """Débranche les écoutes (déchargement ou redémarrage) sans toucher aux lampes."""
-        for desabonner in self._desabonnements:
-            desabonner()
-        self._desabonnements.clear()
-        for annuler in self._minuteries.values():
-            annuler()
-        self._minuteries.clear()
-        await self._sauver_maintenant()
+    async def async_stop(self) -> None:
+        """Detach the listeners (unload or restart) without touching the lights."""
+        for unsubscribe in self._unsubscribers:
+            unsubscribe()
+        self._unsubscribers.clear()
+        for cancel in self._timers.values():
+            cancel()
+        self._timers.clear()
+        await self._save_now()
 
-    async def async_supprimer(self) -> None:
-        """Suppression de l'intégration : éteint les lampes du simulateur et efface l'état."""
-        for entity_id in list(self.allumees):
-            await self._appeler("light", "turn_off", {"entity_id": entity_id})
-        self.allumees.clear()
+    async def async_delete(self) -> None:
+        """Removal of the integration: turn off the simulator's lights and delete the state."""
+        for entity_id in list(self.active_lights):
+            await self._call_service("light", "turn_off", {"entity_id": entity_id})
+        self.active_lights.clear()
         await self.store.async_remove()
 
-    def _entites_suivies(self) -> list[str]:
-        r = self.reglages
-        ids = [r.get("alarme"), r["soir"].get("lux_capteur"), r["matin"].get("lux_capteur")]
-        ids += [l.get("capteur") for l in r["lampes"]]
-        ids += list(r.get("personnes") or [])
+    def _tracked_entities(self) -> list[str]:
+        r = self.settings
+        ids = [r.get("alarm"), r["evening"].get("lux_sensor"), r["morning"].get("lux_sensor")]
+        ids += [l.get("sensor") for l in r["lights"]]
+        ids += list(r.get("people") or [])
         return sorted({i for i in ids if i})
 
     @callback
-    def _sur_demarrage_ha(self, _event: Event) -> None:
-        self.hass.async_create_task(self.async_evaluer())
+    def _on_ha_started(self, _event: Event) -> None:
+        self.hass.async_create_task(self.async_evaluate())
 
-    async def _sur_intervalle(self, _now: datetime) -> None:
-        await self.async_evaluer()
+    async def _on_interval(self, _now: datetime) -> None:
+        await self.async_evaluate()
 
     @callback
-    def _sur_changement(self, _event: Event) -> None:
-        self.hass.async_create_task(self.async_evaluer())
+    def _on_change(self, _event: Event) -> None:
+        self.hass.async_create_task(self.async_evaluate())
 
-    # --------------------------------------------------------------- évaluation
+    # --------------------------------------------------------------- evaluation
 
-    async def async_evaluer(self) -> None:
-        """Recalcule l'état et agit si besoin."""
-        async with self.verrou:
-            maintenant = dt_util.now()
-            self._maj_vide(maintenant)
-            self._maj_lux(maintenant)
-            self.plage, self.fin_seance, self.type_seance = self._seance(maintenant)
-            actif = self.plage and (
-                self.mode == MODE_FORCE or (self.mode == MODE_AUTO and self.vide)
+    async def async_evaluate(self) -> None:
+        """Recompute the state and act if needed."""
+        async with self.lock:
+            now = dt_util.now()
+            self._update_empty(now)
+            self._update_lux(now)
+            self.in_window, self.session_end, self.session_type = self._session(now)
+            active = self.in_window and (
+                self.mode == MODE_FORCED or (self.mode == MODE_AUTO and self.empty)
             )
-            if actif and not self.actif:
-                self.demarree = maintenant.timestamp()
-                self.prochain = maintenant.timestamp() + 60
-                self._noter("Simulation started")
-            elif not actif and self.actif:
-                await self._arreter_simulation()
-            self.actif = actif
+            if active and not self.active:
+                self.started_at = now.timestamp()
+                self.next_at = now.timestamp() + 60
+                self._record("Simulation started")
+            elif not active and self.active:
+                await self._stop_simulation()
+            self.active = active
 
-            ts = maintenant.timestamp()
-            self.echecs = {e: t for e, t in self.echecs.items() if t > ts}
+            ts = now.timestamp()
+            self.failures = {e: t for e, t in self.failures.items() if t > ts}
 
-            if actif:
-                await self._eteindre_pieces_eclairees()
-                if ts >= self.prochain and self.fin_seance is not None:
-                    await self._tentative(maintenant)
-            self._sauver()
-        self._signaler()
+            if active:
+                await self._turn_off_lit_rooms()
+                if ts >= self.next_at and self.session_end is not None:
+                    await self._attempt(now)
+            self._save()
+        self._notify()
 
-    def _alarme_absente(self) -> bool | None:
-        """L'alarme est-elle armée en absence ? None si elle ne répond pas."""
-        r = self.reglages
-        alarme = r.get("alarme")
-        etat = self.hass.states.get(alarme) if alarme else None
-        if etat is None or etat.state in INDISPONIBLE:
+    def _alarm_away(self) -> bool | None:
+        """Is the alarm armed away? None if it does not respond."""
+        r = self.settings
+        alarm = r.get("alarm")
+        state = self.hass.states.get(alarm) if alarm else None
+        if state is None or state.state in UNAVAILABLE:
             return None
-        return etat.state in (r.get("etats_absence") or [])
+        return state.state in (r.get("away_states") or [])
 
-    def _personnes_absentes(self) -> bool | None:
-        """Toutes les personnes choisies sont-elles absentes ? None si l'une ne répond pas."""
-        personnes = self.reglages.get("personnes") or []
-        if not personnes:
+    def _people_away(self) -> bool | None:
+        """Is every selected person away? None if one does not respond."""
+        people = self.settings.get("people") or []
+        if not people:
             return None
-        etats = [self.hass.states.get(p) for p in personnes]
-        if any(e is None or e.state in INDISPONIBLE for e in etats):
+        states = [self.hass.states.get(p) for p in people]
+        if any(e is None or e.state in UNAVAILABLE for e in states):
             return None
-        return all(e.state != "home" for e in etats)
+        return all(e.state != "home" for e in states)
 
-    def _maj_vide(self, maintenant: datetime) -> None:
-        r = self.reglages
-        declencheur = r.get("declencheur", DECL_ALARME)
-        alarme = self._alarme_absente() if declencheur in (DECL_ALARME, DECL_LES_DEUX) else None
-        personnes = self._personnes_absentes() if declencheur in (DECL_PERSONNES, DECL_LES_DEUX) else None
-        if declencheur == DECL_LES_DEUX:
-            if alarme or personnes:
-                absent = True
-            elif alarme is False and personnes is False:
-                absent = False
+    def _update_empty(self, now: datetime) -> None:
+        r = self.settings
+        trigger = r.get("trigger", TRIGGER_ALARM)
+        alarm = self._alarm_away() if trigger in (TRIGGER_ALARM, TRIGGER_EITHER) else None
+        people = self._people_away() if trigger in (TRIGGER_PEOPLE, TRIGGER_EITHER) else None
+        if trigger == TRIGGER_EITHER:
+            if alarm or people:
+                away = True
+            elif alarm is False and people is False:
+                away = False
             else:
-                # L'une des deux sources ne répond pas (redémarrage de Home Assistant,
-                # alarme « unknown ») et l'autre ne dit pas « absent » : on ne peut pas
-                # conclure à un retour, on garde l'état précédent.
+                # One of the two sources does not respond (Home Assistant restart,
+                # alarm "unknown") and the other does not say "away": we cannot
+                # conclude that someone is back, so keep the previous state.
                 return
         else:
-            absent = alarme if declencheur == DECL_ALARME else personnes
-            if absent is None:
-                return  # la source ne répond pas : on garde l'état précédent
-        if absent:
-            if self.arme_depuis is None:
-                self.arme_depuis = maintenant.timestamp()
-            delai = int(r.get("delai_vide", 5) or 0) * 60
-            self.vide = maintenant.timestamp() - self.arme_depuis >= delai
+            away = alarm if trigger == TRIGGER_ALARM else people
+            if away is None:
+                return  # the source does not respond: keep the previous state
+        if away:
+            if self.away_since is None:
+                self.away_since = now.timestamp()
+            delay = int(r.get("empty_delay", 5) or 0) * 60
+            self.empty = now.timestamp() - self.away_since >= delay
         else:
-            self.arme_depuis = None
-            self.vide = False
+            self.away_since = None
+            self.empty = False
 
-    def condition_auto(self) -> str:
-        """Ce qui déclenche le mode Auto, en clair."""
+    def auto_condition(self) -> str:
+        """What triggers Auto mode, in plain words."""
         return {
-            DECL_ALARME: "if alarm is armed",
-            DECL_PERSONNES: "if everyone is away",
-            DECL_LES_DEUX: "if alarm is armed or everyone is away",
-        }.get(self.reglages.get("declencheur", DECL_ALARME), "if alarm is armed")
+            TRIGGER_ALARM: "if alarm is armed",
+            TRIGGER_PEOPLE: "if everyone is away",
+            TRIGGER_EITHER: "if alarm is armed or everyone is away",
+        }.get(self.settings.get("trigger", TRIGGER_ALARM), "if alarm is armed")
 
-    def _valeur_lux(self, entity_id: str | None) -> float | None:
+    def _lux_value(self, entity_id: str | None) -> float | None:
         if not entity_id:
             return None
-        etat = self.hass.states.get(entity_id)
-        if etat is None or etat.state in INDISPONIBLE:
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in UNAVAILABLE:
             return None
         try:
-            return float(etat.state)
+            return float(state.state)
         except ValueError:
             return None
 
-    def _maj_lux(self, maintenant: datetime) -> None:
-        r = self.reglages
+    def _update_lux(self, now: datetime) -> None:
+        r = self.settings
         tz = dt_util.get_default_time_zone()
-        aujourdhui = maintenant.date()
-        cle = aujourdhui.isoformat()
+        today = now.date()
+        key = today.isoformat()
 
-        soir = r["soir"]
-        if soir.get("debut_mode") == BORNE_LUX:
-            v = self._valeur_lux(soir.get("lux_capteur"))
-            pas_avant = logic.a_heure(aujourdhui, soir.get("lux_pas_avant"), tz, "16:00")
-            fin = self._fin_soir(aujourdhui)
-            if v is None or cle in self.lux_soir or not (pas_avant <= maintenant < fin):
-                self.lux_sous_depuis = None if v is None or cle in self.lux_soir else self.lux_sous_depuis
-            elif v < float(soir.get("lux_seuil", 30)):
-                if self.lux_sous_depuis is None:
-                    self.lux_sous_depuis = maintenant.timestamp()
-                elif maintenant.timestamp() - self.lux_sous_depuis >= int(soir.get("lux_duree", 5)) * 60:
-                    self.lux_soir[cle] = maintenant.timestamp()
-                    self.lux_sous_depuis = None
+        evening = r["evening"]
+        if evening.get("start_mode") == BOUNDARY_LUX:
+            v = self._lux_value(evening.get("lux_sensor"))
+            not_before = logic.at_time(today, evening.get("lux_not_before"), tz, "16:00")
+            end = self._evening_end(today)
+            if v is None or key in self.lux_evening or not (not_before <= now < end):
+                self.lux_below_since = None if v is None or key in self.lux_evening else self.lux_below_since
+            elif v < float(evening.get("lux_threshold", 30)):
+                if self.lux_below_since is None:
+                    self.lux_below_since = now.timestamp()
+                elif now.timestamp() - self.lux_below_since >= int(evening.get("lux_duration", 5)) * 60:
+                    self.lux_evening[key] = now.timestamp()
+                    self.lux_below_since = None
             else:
-                self.lux_sous_depuis = None
+                self.lux_below_since = None
 
-        matin = r["matin"]
-        if matin.get("actif") and matin.get("fin_mode") == BORNE_LUX and cle not in self.lux_matin:
-            v = self._valeur_lux(matin.get("lux_capteur"))
-            debut = logic.debut_matin(matin, aujourdhui, tz)
-            if v is not None and maintenant >= debut and v > float(matin.get("lux_seuil", 30)):
-                self.lux_matin[cle] = maintenant.timestamp()
+        morning = r["morning"]
+        if morning.get("active") and morning.get("end_mode") == BOUNDARY_LUX and key not in self.lux_morning:
+            v = self._lux_value(morning.get("lux_sensor"))
+            start = logic.morning_start(morning, today, tz)
+            if v is not None and now >= start and v > float(morning.get("lux_threshold", 30)):
+                self.lux_morning[key] = now.timestamp()
 
-        limite = (aujourdhui - timedelta(days=3)).isoformat()
-        for registre in (self.lux_soir, self.lux_matin, self.fins):
-            for jour in [j for j in registre if j < limite]:
-                del registre[jour]
+        limit = (today - timedelta(days=3)).isoformat()
+        for registry in (self.lux_evening, self.lux_morning, self.ends):
+            for day in [j for j in registry if j < limit]:
+                del registry[day]
 
-    # ----------------------------------------------------------------- séances
+    # ----------------------------------------------------------------- sessions
 
-    def soleil(self, evenement: str, jour: date) -> datetime | None:
-        """Heure locale exacte du lever ou du coucher pour un jour donné."""
-        moment = get_astral_event_date(self.hass, evenement, jour)
+    def sun(self, event: str, day: date) -> datetime | None:
+        """Exact local time of sunrise or sunset for a given day."""
+        moment = get_astral_event_date(self.hass, event, day)
         return dt_util.as_local(moment) if moment else None
 
-    def _fin_soir(self, jour: date) -> datetime:
-        cle = jour.isoformat()
-        if cle not in self.fins:
-            soir = self.reglages["soir"]
-            fin = logic.tirer_fin_soir(
-                jour, soir.get("fin", "23:30"), soir.get("variation", 0),
+    def _evening_end(self, day: date) -> datetime:
+        key = day.isoformat()
+        if key not in self.ends:
+            evening = self.settings["evening"]
+            end = logic.draw_evening_end(
+                day, evening.get("end", "23:30"), evening.get("variation", 0),
                 dt_util.get_default_time_zone(), self.rng,
             )
-            self.fins[cle] = fin.timestamp()
-        return dt_util.as_local(dt_util.utc_from_timestamp(self.fins[cle]))
+            self.ends[key] = end.timestamp()
+        return dt_util.as_local(dt_util.utc_from_timestamp(self.ends[key]))
 
-    def debut_soir(self, jour: date) -> tuple[datetime | None, str]:
-        """Début de la soirée d'un jour (None si pas encore connu en mode luminosité)."""
-        soir = self.reglages["soir"]
-        latch = self.lux_soir.get(jour.isoformat())
-        dispo = self._valeur_lux(soir.get("lux_capteur")) is not None
-        return logic.debut_soir(
-            soir, jour, dt_util.get_default_time_zone(),
-            self.soleil(SUN_EVENT_SUNSET, jour),
+    def evening_start(self, day: date) -> tuple[datetime | None, str]:
+        """Evening start of a day (None if not known yet in brightness mode)."""
+        evening = self.settings["evening"]
+        latch = self.lux_evening.get(day.isoformat())
+        available = self._lux_value(evening.get("lux_sensor")) is not None
+        return logic.evening_start(
+            evening, day, dt_util.get_default_time_zone(),
+            self.sun(SUN_EVENT_SUNSET, day),
             dt_util.as_local(dt_util.utc_from_timestamp(latch)) if latch else None,
-            dispo,
+            available,
         )
 
-    def fin_matin(self, jour: date) -> tuple[datetime | None, str]:
-        """Fin de la plage du matin d'un jour."""
-        matin = self.reglages["matin"]
-        latch = self.lux_matin.get(jour.isoformat())
-        dispo = self._valeur_lux(matin.get("lux_capteur")) is not None
-        return logic.fin_matin(
-            matin, jour, dt_util.get_default_time_zone(),
-            self.soleil(SUN_EVENT_SUNRISE, jour),
+    def morning_end(self, day: date) -> tuple[datetime | None, str]:
+        """End of a day's morning window."""
+        morning = self.settings["morning"]
+        latch = self.lux_morning.get(day.isoformat())
+        available = self._lux_value(morning.get("lux_sensor")) is not None
+        return logic.morning_end(
+            morning, day, dt_util.get_default_time_zone(),
+            self.sun(SUN_EVENT_SUNRISE, day),
             dt_util.as_local(dt_util.utc_from_timestamp(latch)) if latch else None,
-            dispo,
+            available,
         )
 
-    def _seance(self, maintenant: datetime) -> tuple[bool, datetime | None, str | None]:
-        r = self.reglages
-        aujourdhui = maintenant.date()
-        for jour in (aujourdhui, aujourdhui - timedelta(days=1)):
-            if not logic.jour_coche(r["soir"].get("jours"), jour):
+    def _session(self, now: datetime) -> tuple[bool, datetime | None, str | None]:
+        r = self.settings
+        today = now.date()
+        for day in (today, today - timedelta(days=1)):
+            if not logic.day_selected(r["evening"].get("days"), day):
                 continue
-            debut, _ = self.debut_soir(jour)
-            fin = self._fin_soir(jour)
-            if debut is not None and debut <= maintenant < fin:
-                return True, fin, "soir"
-        matin = r["matin"]
-        if matin.get("actif") and logic.jour_coche(matin.get("jours"), aujourdhui):
-            debut = logic.debut_matin(matin, aujourdhui, dt_util.get_default_time_zone())
-            fin, _ = self.fin_matin(aujourdhui)
-            if fin is not None and debut <= maintenant < fin:
-                return True, fin, "matin"
+            start, _ = self.evening_start(day)
+            end = self._evening_end(day)
+            if start is not None and start <= now < end:
+                return True, end, "evening"
+        morning = r["morning"]
+        if morning.get("active") and logic.day_selected(morning.get("days"), today):
+            start = logic.morning_start(morning, today, dt_util.get_default_time_zone())
+            end, _ = self.morning_end(today)
+            if end is not None and start <= now < end:
+                return True, end, "morning"
         return False, None, None
 
-    # ---------------------------------------------------------------- lampes
+    # ---------------------------------------------------------------- lights
 
-    async def _tentative(self, maintenant: datetime) -> None:
-        r = self.reglages
-        ry = r["rythme"]
-        self.prochain = maintenant.timestamp() + logic.tirer_pause(ry["pause_min"], ry["pause_max"], self.rng) * 60
-        if len(self._lampes_allumees_reelles()) >= int(ry.get("simultanees", 1)):
+    async def _attempt(self, now: datetime) -> None:
+        r = self.settings
+        rhythm_cfg = r["rhythm"]
+        self.next_at = now.timestamp() + logic.draw_pause(rhythm_cfg["pause_min"], rhythm_cfg["pause_max"], self.rng) * 60
+        if len(self._lights_really_on()) >= int(rhythm_cfg.get("max_simultaneous", 1)):
             return
-        candidats = {
-            l["id"]: l for l in r["lampes"]
-            if l.get("utilisee") and int(l.get("poids", 0)) > 0
-            and l["entity_id"] not in self.allumees
-            and l["entity_id"] not in self.echecs
-            and (etat := self.hass.states.get(l["entity_id"])) is not None
-            and etat.state == "off"
+        candidates = {
+            l["id"]: l for l in r["lights"]
+            if l.get("enabled") and int(l.get("weight", 0)) > 0
+            and l["entity_id"] not in self.active_lights
+            and l["entity_id"] not in self.failures
+            and (state := self.hass.states.get(l["entity_id"])) is not None
+            and state.state == "off"
         }
-        while candidats:
-            choix = logic.tirage_pondere([(i, int(l["poids"])) for i, l in candidats.items()], self.rng)
-            if choix is None:
+        while candidates:
+            choice = logic.weighted_draw([(i, int(l["weight"])) for i, l in candidates.items()], self.rng)
+            if choice is None:
                 return
-            lampe = candidats.pop(choix)
-            lux = self._valeur_lux(lampe.get("capteur"))
-            eclairee = lux is not None and lux >= float(lampe.get("seuil", 50))
-            if eclairee:
-                texte = f"{lampe['nom']}: room already lit ({lux:.0f} lx ≥ {float(lampe.get('seuil', 50)):.0f} lx)"
-                if lampe.get("si_eclairee", SI_ECLAIREE_AUTRE) == SI_ECLAIREE_AUTRE:
-                    self._noter(texte + ", another light picked")
+            light = candidates.pop(choice)
+            lux = self._lux_value(light.get("sensor"))
+            lit = lux is not None and lux >= float(light.get("threshold", 50))
+            if lit:
+                text = f"{light['name']}: room already lit ({lux:.0f} lx ≥ {float(light.get('threshold', 50)):.0f} lx)"
+                if light.get("if_lit", IF_LIT_OTHER) == IF_LIT_OTHER:
+                    self._record(text + ", another light picked")
                     continue
-                if lampe.get("si_eclairee") == SI_ECLAIREE_ACTION:
-                    await self._lancer_action(lampe.get("action_eclairee"))
-                    self._noter(texte + ", action run instead")
+                if light.get("if_lit") == IF_LIT_ACTION:
+                    await self._run_action(light.get("lit_action"))
+                    self._record(text + ", action run instead")
                     return
-            duree = logic.tirer_duree(int(lampe["poids"]), ry["allumage_min"], ry["allumage_max"], self.rng)
-            duree = logic.plafonner(duree, self.fin_seance, maintenant, self.rng)
-            if duree < 5:
+            duration = logic.draw_duration(int(light["weight"]), rhythm_cfg["on_min"], rhythm_cfg["on_max"], self.rng)
+            duration = logic.cap_duration(duration, self.session_end, now, self.rng)
+            if duration < 5:
                 return
-            await self._allumer(lampe, duree)
+            await self._turn_on(light, duration)
             return
 
-    def _lampes_allumees_reelles(self) -> set[str]:
-        """Lampes du simulateur allumées : celles qu'il a allumées et celles qui sont allumées
-        sans lui (allumage manuel, interrupteur resté allumé après un redémarrage)."""
-        allumees = set(self.allumees)
-        for lampe in self.reglages["lampes"]:
-            if not lampe.get("utilisee"):
+    def _lights_really_on(self) -> set[str]:
+        """Simulator lights that are on: those it turned on and those that are on
+        without it (turned on manually, switch left on after a restart)."""
+        active_lights = set(self.active_lights)
+        for light in self.settings["lights"]:
+            if not light.get("enabled"):
                 continue
-            etat = self.hass.states.get(lampe["entity_id"])
-            if etat is not None and etat.state == "on":
-                allumees.add(lampe["entity_id"])
-        return allumees
+            state = self.hass.states.get(light["entity_id"])
+            if state is not None and state.state == "on":
+                active_lights.add(light["entity_id"])
+        return active_lights
 
-    async def _allumer(self, lampe: dict, duree: int) -> None:
-        ry = self.reglages["rythme"]
-        entity_id = lampe["entity_id"]
-        await self._appeler("light", "turn_on", {"entity_id": entity_id})
-        attente = int(ry.get("confirmation_s", 15))
-        for _ in range(attente * 2):
-            etat = self.hass.states.get(entity_id)
-            if etat is not None and etat.state == "on":
+    async def _turn_on(self, light: dict, duration: int) -> None:
+        rhythm_cfg = self.settings["rhythm"]
+        entity_id = light["entity_id"]
+        await self._call_service("light", "turn_on", {"entity_id": entity_id})
+        wait_s = int(rhythm_cfg.get("confirmation_s", 15))
+        for _ in range(wait_s * 2):
+            state = self.hass.states.get(entity_id)
+            if state is not None and state.state == "on":
                 break
             await asyncio.sleep(0.5)
         else:
-            ecart = int(ry.get("ecart_min", 30))
-            self.echecs[entity_id] = dt_util.now().timestamp() + ecart * 60
-            self.prochain = dt_util.now().timestamp() + 60
-            self._noter(f"{lampe['nom']}: no response, light set aside for {ecart} min")
+            gap = int(rhythm_cfg.get("cooldown_min", 30))
+            self.failures[entity_id] = dt_util.now().timestamp() + gap * 60
+            self.next_at = dt_util.now().timestamp() + 60
+            self._record(f"{light['name']}: no response, light set aside for {gap} min")
             return
-        fin = dt_util.now().timestamp() + duree * 60
-        self.allumees[entity_id] = fin
-        self._programmer_extinction(entity_id, fin)
-        await self._lancer_action(lampe.get("action_allumage"))
-        self._noter(f"{lampe['nom']}: on for {duree} min")
+        end = dt_util.now().timestamp() + duration * 60
+        self.active_lights[entity_id] = end
+        self._schedule_turn_off(entity_id, end)
+        await self._run_action(light.get("on_action"))
+        self._record(f"{light['name']}: on for {duration} min")
 
-    async def _eteindre(self, entity_id: str, noter: bool = True) -> None:
-        self.allumees.pop(entity_id, None)
-        if annuler := self._minuteries.pop(entity_id, None):
-            annuler()
-        lampe = self.lampe_par_entite(entity_id)
-        await self._appeler("light", "turn_off", {"entity_id": entity_id})
-        if lampe:
-            await self._lancer_action(lampe.get("action_extinction"))
-        if noter:
-            self._noter(f"{lampe['nom'] if lampe else entity_id}: turned off")
+    async def _turn_off(self, entity_id: str, record: bool = True) -> None:
+        self.active_lights.pop(entity_id, None)
+        if cancel := self._timers.pop(entity_id, None):
+            cancel()
+        light = self.light_by_entity(entity_id)
+        await self._call_service("light", "turn_off", {"entity_id": entity_id})
+        if light:
+            await self._run_action(light.get("off_action"))
+        if record:
+            self._record(f"{light['name'] if light else entity_id}: turned off")
 
-    async def _eteindre_pieces_eclairees(self) -> None:
-        for entity_id in list(self.allumees):
-            lampe = self.lampe_par_entite(entity_id)
-            if not lampe or not lampe.get("eteindre_si_eclairee"):
+    async def _turn_off_lit_rooms(self) -> None:
+        for entity_id in list(self.active_lights):
+            light = self.light_by_entity(entity_id)
+            if not light or not light.get("turn_off_if_lit"):
                 continue
-            lux = self._valeur_lux(lampe.get("capteur"))
-            if lux is not None and lux >= float(lampe.get("seuil", 50)):
-                await self._eteindre(entity_id, noter=False)
-                self._noter(f"{lampe['nom']}: turned off early, room lit ({lux:.0f} lx)")
+            lux = self._lux_value(light.get("sensor"))
+            if lux is not None and lux >= float(light.get("threshold", 50)):
+                await self._turn_off(entity_id, record=False)
+                self._record(f"{light['name']}: turned off early, room lit ({lux:.0f} lx)")
 
-    def _programmer_extinction(self, entity_id: str, fin: float) -> None:
-        if annuler := self._minuteries.pop(entity_id, None):
-            annuler()
+    def _schedule_turn_off(self, entity_id: str, end: float) -> None:
+        if cancel := self._timers.pop(entity_id, None):
+            cancel()
 
         @callback
-        def _echeance(_now: datetime) -> None:
-            self._minuteries.pop(entity_id, None)
-            self.hass.async_create_task(self._fin_lampe(entity_id))
+        def _on_due(_now: datetime) -> None:
+            self._timers.pop(entity_id, None)
+            self.hass.async_create_task(self._light_due(entity_id))
 
-        self._minuteries[entity_id] = async_track_point_in_utc_time(
-            self.hass, _echeance, dt_util.utc_from_timestamp(fin)
+        self._timers[entity_id] = async_track_point_in_utc_time(
+            self.hass, _on_due, dt_util.utc_from_timestamp(end)
         )
 
-    async def _fin_lampe(self, entity_id: str) -> None:
-        async with self.verrou:
-            if entity_id in self.allumees:
-                await self._eteindre(entity_id)
-                self._sauver()
-        self._signaler()
+    async def _light_due(self, entity_id: str) -> None:
+        async with self.lock:
+            if entity_id in self.active_lights:
+                await self._turn_off(entity_id)
+                self._save()
+        self._notify()
 
-    async def _arreter_simulation(self) -> None:
-        retour = self.mode == MODE_AUTO and not self.vide
-        nuit = (etat := self.hass.states.get("sun.sun")) is not None and etat.state == "below_horizon"
-        gardees = []
-        for entity_id in list(self.allumees):
-            lampe = self.lampe_par_entite(entity_id)
-            if retour and nuit and lampe and lampe.get("garder_retour"):
-                self.allumees.pop(entity_id, None)
-                if annuler := self._minuteries.pop(entity_id, None):
-                    annuler()
-                gardees.append(lampe["nom"])
+    async def _stop_simulation(self) -> None:
+        returning = self.mode == MODE_AUTO and not self.empty
+        night = (state := self.hass.states.get("sun.sun")) is not None and state.state == "below_horizon"
+        kept = []
+        for entity_id in list(self.active_lights):
+            light = self.light_by_entity(entity_id)
+            if returning and night and light and light.get("keep_on_return"):
+                self.active_lights.pop(entity_id, None)
+                if cancel := self._timers.pop(entity_id, None):
+                    cancel()
+                kept.append(light["name"])
             else:
-                await self._eteindre(entity_id, noter=False)
-        if retour:
-            texte = "Back home: simulator lights turned off"
-            if gardees:
-                texte += " except " + ", ".join(gardees)
+                await self._turn_off(entity_id, record=False)
+        if returning:
+            text = "Back home: simulator lights turned off"
+            if kept:
+                text += " except " + ", ".join(kept)
         else:
-            texte = "Simulation stopped"
-        self._noter(texte)
+            text = "Simulation stopped"
+        self._record(text)
 
-    async def _lancer_action(self, entity_id: str | None) -> None:
+    async def _run_action(self, entity_id: str | None) -> None:
         if not entity_id:
             return
-        domaine = entity_id.split(".", 1)[0]
-        service = "trigger" if domaine == "automation" else "turn_on"
-        await self._appeler(domaine, service, {"entity_id": entity_id})
+        domain = entity_id.split(".", 1)[0]
+        service = "trigger" if domain == "automation" else "turn_on"
+        await self._call_service(domain, service, {"entity_id": entity_id})
 
-    async def _appeler(self, domaine: str, service: str, donnees: dict) -> None:
+    async def _call_service(self, domain: str, service: str, data: dict) -> None:
         try:
-            await self.hass.services.async_call(domaine, service, donnees, blocking=True)
-        except Exception as err:  # noqa: BLE001 — une lampe en panne ne doit pas bloquer le moteur
-            _LOGGER.warning("Lights Simulator: %s.%s %s failed: %s", domaine, service, donnees, err)
+            await self.hass.services.async_call(domain, service, data, blocking=True)
+        except Exception as err:  # noqa: BLE001 — a faulty light must not block the engine
+            _LOGGER.warning("Lights Simulator: %s.%s %s failed: %s", domain, service, data, err)
 
-    # ------------------------------------------------------------ mode, journal
+    # ------------------------------------------------------------ mode, log
 
-    async def async_changer_mode(self, mode: str) -> None:
-        """Change le mode (Arrêt, Auto, Forcé)."""
+    async def async_change_mode(self, mode: str) -> None:
+        """Change the mode (Off, Auto, Forced)."""
         self.mode = mode
-        await self.async_evaluer()
+        await self.async_evaluate()
 
-    async def async_tester_lampe(self, lampe_id: str) -> None:
-        """Allume une lampe 2 minutes pour vérifier qu'elle répond (bouton Tester du panneau)."""
-        lampe = self.lampe(lampe_id)
-        if not lampe:
+    async def async_test_light(self, light_id: str) -> None:
+        """Turn a light on for 2 minutes to check that it responds (Test button of the panel)."""
+        light = self.light(light_id)
+        if not light:
             return
-        async with self.verrou:
-            await self._allumer(lampe, 2)
-            self._sauver()
-        self._signaler()
+        async with self.lock:
+            await self._turn_on(light, 2)
+            self._save()
+        self._notify()
 
-    def _noter(self, texte: str) -> None:
-        self.journal.insert(0, {"t": dt_util.now().isoformat(), "texte": texte})
-        del self.journal[JOURNAL_MAX:]
+    def _record(self, text: str) -> None:
+        self.log.insert(0, {"t": dt_util.now().isoformat(), "text": text})
+        del self.log[LOG_MAX:]
 
-    # ------------------------------------------------------------- sauvegardes
+    # ------------------------------------------------------------- backups
 
-    def exporter(self) -> dict:
-        """Configuration complète, prête à être téléchargée."""
+    def export(self) -> dict:
+        """Full configuration, ready to download."""
         return {
-            "format": FORMAT_SAUVEGARDE,
+            "format": BACKUP_FORMAT,
             "integration": DOMAIN,
             "version": VERSION,
             "date": dt_util.now().isoformat(),
-            "reglages": self.reglages,
+            "settings": self.settings,
         }
 
-    async def async_creer_sauvegarde(self, nom: str | None = None) -> dict:
-        """Garde une copie des réglages actuels dans Home Assistant."""
-        maintenant = dt_util.now()
-        sauvegarde = {
-            "id": maintenant.strftime("%Y%m%d%H%M%S%f"),
-            "nom": (nom or "").strip() or f"Backup of {maintenant.strftime('%d/%m/%Y %H:%M')}",
-            "date": maintenant.isoformat(),
+    async def async_create_backup(self, name: str | None = None) -> dict:
+        """Keep a copy of the current settings in Home Assistant."""
+        now = dt_util.now()
+        backup = {
+            "id": now.strftime("%Y%m%d%H%M%S%f"),
+            "name": (name or "").strip() or f"Backup of {now.strftime('%d/%m/%Y %H:%M')}",
+            "date": now.isoformat(),
             "version": VERSION,
-            "reglages": self.reglages,
+            "settings": self.settings,
         }
-        self.sauvegardes.insert(0, sauvegarde)
-        del self.sauvegardes[SAUVEGARDES_MAX:]
-        await self._sauver_maintenant()
-        self._signaler()
-        return sauvegarde
+        self.backups.insert(0, backup)
+        del self.backups[BACKUPS_MAX:]
+        await self._save_now()
+        self._notify()
+        return backup
 
-    async def async_supprimer_sauvegarde(self, sauvegarde_id: str) -> None:
-        """Supprime une sauvegarde."""
-        self.sauvegardes = [s for s in self.sauvegardes if s["id"] != sauvegarde_id]
-        await self._sauver_maintenant()
-        self._signaler()
+    async def async_delete_backup(self, backup_id: str) -> None:
+        """Delete a backup."""
+        self.backups = [s for s in self.backups if s["id"] != backup_id]
+        await self._save_now()
+        self._notify()
 
-    async def async_restaurer(self, reglages: dict, origine: str) -> None:
-        """Remplace la configuration (sauvegarde ou fichier importé), après une copie de sécurité."""
-        await self.async_creer_sauvegarde(f"Before {origine}")
-        propres = fusion(reglages_par_defaut(), reglages)
-        # Les entités des lampes qui disparaissent sont retirées.
-        gardees = {l["id"] for l in propres.get("lampes", [])}
-        registre = er.async_get(self.hass)
-        prefixe = f"{self.entry.entry_id}_lampe_"
-        for entree in er.async_entries_for_config_entry(registre, self.entry.entry_id):
-            if entree.unique_id.startswith(prefixe):
-                lampe_id = entree.unique_id[len(prefixe):].rsplit("_", 1)[0]
-                if lampe_id not in gardees:
-                    registre.async_remove(entree.entity_id)
-        self._noter(f"Configuration restored ({origine})")
-        await self.async_maj_reglages(propres, recharger=True)
+    async def async_restore(self, settings: dict, origin: str) -> None:
+        """Replace the configuration (backup or imported file) after making a safety copy."""
+        await self.async_create_backup(f"Before {origin}")
+        clean = merge(default_settings(), settings)
+        # The entities of lights that disappear are removed.
+        kept = {l["id"] for l in clean.get("lights", [])}
+        registry = er.async_get(self.hass)
+        prefix = f"{self.entry.entry_id}_light_"
+        for reg_entry in er.async_entries_for_config_entry(registry, self.entry.entry_id):
+            if reg_entry.unique_id.startswith(prefix):
+                light_id = reg_entry.unique_id[len(prefix):].rsplit("_", 1)[0]
+                if light_id not in kept:
+                    registry.async_remove(reg_entry.entity_id)
+        self._record(f"Configuration restored ({origin})")
+        await self.async_update_settings(clean, reload=True)
 
-    # ------------------------------------------------------------- persistance
+    # ------------------------------------------------------------- persistence
 
-    def _donnees(self) -> dict:
+    def _data(self) -> dict:
         return {
             "mode": self.mode,
-            "allumees": self.allumees,
-            "echecs": self.echecs,
-            "fins": self.fins,
-            "lux_soir": self.lux_soir,
-            "lux_matin": self.lux_matin,
-            "lux_sous_depuis": self.lux_sous_depuis,
-            "journal": self.journal,
-            "demarree": self.demarree,
-            "prochain": self.prochain,
-            "vide": self.vide,
-            "arme_depuis": self.arme_depuis,
-            "actif": self.actif,
-            "sauvegardes": self.sauvegardes,
+            "active_lights": self.active_lights,
+            "failures": self.failures,
+            "ends": self.ends,
+            "lux_evening": self.lux_evening,
+            "lux_morning": self.lux_morning,
+            "lux_below_since": self.lux_below_since,
+            "log": self.log,
+            "started_at": self.started_at,
+            "next_at": self.next_at,
+            "empty": self.empty,
+            "away_since": self.away_since,
+            "active": self.active,
+            "backups": self.backups,
         }
 
-    def _sauver(self) -> None:
-        self.store.async_delay_save(self._donnees, 5)
+    def _save(self) -> None:
+        self.store.async_delay_save(self._data, 5)
 
-    async def _sauver_maintenant(self) -> None:
-        await self.store.async_save(self._donnees())
+    async def _save_now(self) -> None:
+        await self.store.async_save(self._data())
 
-    def _signaler(self) -> None:
-        async_dispatcher_send(self.hass, SIGNAL_MAJ.format(self.entry.entry_id))
+    def _notify(self) -> None:
+        async_dispatcher_send(self.hass, SIGNAL_UPDATE.format(self.entry.entry_id))
 
-    # ------------------------------------------------------------ affichage
+    # ------------------------------------------------------------ display
 
-    def texte_etat(self) -> str:
-        """État lisible."""
-        if self.mode == MODE_ARRET:
+    def state_text(self) -> str:
+        """Readable state."""
+        if self.mode == MODE_OFF:
             return "Off"
-        if self.actif:
+        if self.active:
             return "Running"
-        if self.mode == MODE_AUTO and self.plage and not self.vide:
+        if self.mode == MODE_AUTO and self.in_window and not self.empty:
             return "Standby (house occupied)"
         return "Waiting for time window"
 
-    def texte_demarrage(self) -> str:
-        """Heure de démarrage réelle ou prévue."""
-        if self.mode == MODE_ARRET:
+    def start_text(self) -> str:
+        """Actual or planned start time."""
+        if self.mode == MODE_OFF:
             return "Simulator off"
-        if self.actif and self.demarree:
-            return "Started at " + dt_util.as_local(dt_util.utc_from_timestamp(self.demarree)).strftime("%H:%M")
-        if self.plage:
+        if self.active and self.started_at:
+            return "Started at " + dt_util.as_local(dt_util.utc_from_timestamp(self.started_at)).strftime("%H:%M")
+        if self.in_window:
             return "As soon as the house is empty"
-        prochain = self.prochain_demarrage()
-        if prochain is None:
+        next_at = self.next_start()
+        if next_at is None:
             return "No start planned"
-        moment, matin, texte_lux = prochain
-        suffixe = " " + self.condition_auto() if self.mode == MODE_AUTO else ""
-        aujourdhui = dt_util.now().date()
-        ecart = (moment.date() - aujourdhui).days
-        jour = "" if ecart == 0 else ("tomorrow " if ecart == 1 else JOURS_LONGS[moment.weekday()] + " ")
-        if texte_lux:
-            return f"Planned {jour}{texte_lux}{suffixe}".replace("  ", " ")
-        return f"Planned {jour}at {moment.strftime('%H:%M')}{' (morning)' if matin else ''}{suffixe}"
+        moment, morning, lux_text = next_at
+        suffix = " " + self.auto_condition() if self.mode == MODE_AUTO else ""
+        today = dt_util.now().date()
+        gap = (moment.date() - today).days
+        day = "" if gap == 0 else ("tomorrow " if gap == 1 else DAY_NAMES[moment.weekday()] + " ")
+        if lux_text:
+            return f"Planned {day}{lux_text}{suffix}".replace("  ", " ")
+        return f"Planned {day}at {moment.strftime('%H:%M')}{' (morning)' if morning else ''}{suffix}"
 
-    def prochain_demarrage(self) -> tuple[datetime, bool, str | None] | None:
-        """Prochain début de séance : (moment, est_le_matin, texte si dépend de la luminosité)."""
-        r = self.reglages
-        maintenant = dt_util.now()
+    def next_start(self) -> tuple[datetime, bool, str | None] | None:
+        """Next session start: (moment, is_morning, text if it depends on brightness)."""
+        r = self.settings
+        now = dt_util.now()
         tz = dt_util.get_default_time_zone()
-        candidats: list[tuple[datetime, bool, str | None]] = []
+        candidates: list[tuple[datetime, bool, str | None]] = []
         for d in range(8):
-            jour = maintenant.date() + timedelta(days=d)
-            if logic.jour_coche(r["soir"].get("jours"), jour):
-                fin = self._fin_soir(jour) if d < 2 else logic.a_heure(jour, r["soir"].get("fin"), tz)
-                debut, origine = self.debut_soir(jour)
-                if debut is None and origine == BORNE_LUX:
-                    pas_avant = logic.a_heure(jour, r["soir"].get("lux_pas_avant"), tz, "16:00")
-                    if maintenant < fin:
-                        seuil = r["soir"].get("lux_seuil", 30)
-                        candidats.append((max(pas_avant, maintenant), False,
-                                          f"as soon as brightness drops below {seuil} lx (not before {pas_avant.strftime('%H:%M')})"))
+            day = now.date() + timedelta(days=d)
+            if logic.day_selected(r["evening"].get("days"), day):
+                end = self._evening_end(day) if d < 2 else logic.at_time(day, r["evening"].get("end"), tz)
+                start, origin = self.evening_start(day)
+                if start is None and origin == BOUNDARY_LUX:
+                    not_before = logic.at_time(day, r["evening"].get("lux_not_before"), tz, "16:00")
+                    if now < end:
+                        threshold = r["evening"].get("lux_threshold", 30)
+                        candidates.append((max(not_before, now), False,
+                                          f"as soon as brightness drops below {threshold} lx (not before {not_before.strftime('%H:%M')})"))
                         break
-                elif debut is not None and debut < fin and maintenant < fin:
-                    candidats.append((max(debut, maintenant), False, None))
+                elif start is not None and start < end and now < end:
+                    candidates.append((max(start, now), False, None))
                     break
-        matin = r["matin"]
-        if matin.get("actif"):
+        morning = r["morning"]
+        if morning.get("active"):
             for d in range(8):
-                jour = maintenant.date() + timedelta(days=d)
-                if not logic.jour_coche(matin.get("jours"), jour):
+                day = now.date() + timedelta(days=d)
+                if not logic.day_selected(morning.get("days"), day):
                     continue
-                debut = logic.debut_matin(matin, jour, tz)
-                fin, _ = self.fin_matin(jour)
-                if fin is not None and max(debut, maintenant) < fin:
-                    candidats.append((max(debut, maintenant), True, None))
+                start = logic.morning_start(morning, day, tz)
+                end, _ = self.morning_end(day)
+                if end is not None and max(start, now) < end:
+                    candidates.append((max(start, now), True, None))
                     break
-        return min(candidats, key=lambda c: c[0]) if candidats else None
+        return min(candidates, key=lambda c: c[0]) if candidates else None
 
-    def lampes_allumees(self) -> list[dict]:
-        """Lampes allumées par le simulateur, avec le temps restant."""
-        maintenant = dt_util.now().timestamp()
+    def lit_lights(self) -> list[dict]:
+        """Lights turned on by the simulator, with the remaining time."""
+        now = dt_util.now().timestamp()
         res = []
-        for entity_id, fin in sorted(self.allumees.items(), key=lambda x: x[1]):
-            lampe = self.lampe_par_entite(entity_id)
+        for entity_id, end in sorted(self.active_lights.items(), key=lambda x: x[1]):
+            light = self.light_by_entity(entity_id)
             res.append({
                 "entity_id": entity_id,
-                "nom": lampe["nom"] if lampe else entity_id,
-                "reste": max(0, int((fin - maintenant + 59) // 60)),
-                "fin": dt_util.utc_from_timestamp(fin).isoformat(),
+                "name": light["name"] if light else entity_id,
+                "remaining": max(0, int((end - now + 59) // 60)),
+                "end": dt_util.utc_from_timestamp(end).isoformat(),
             })
         return res
 
-    def texte_lampes(self) -> str:
-        """« Salon · 20 min, Séjour · 41 min » ou « Aucune »."""
-        lampes = self.lampes_allumees()
-        return ", ".join(f"{l['nom']} · {l['reste']} min" for l in lampes) if lampes else "None"
+    def lights_text(self) -> str:
+        """For example "Kitchen · 20 min, Living room · 41 min" or "None"."""
+        lights = self.lit_lights()
+        return ", ".join(f"{l['name']} · {l['remaining']} min" for l in lights) if lights else "None"
 
-    def texte_soleil(self, evenement: str) -> str:
-        """Heure du lever ou du coucher du jour, et celle du lendemain une fois passée."""
-        maintenant = dt_util.now()
-        aujourdhui = self.soleil(evenement, maintenant.date())
-        demain = self.soleil(evenement, maintenant.date() + timedelta(days=1))
-        if aujourdhui is None:
+    def sun_text(self, event: str) -> str:
+        """Today's sunrise or sunset time, and tomorrow's once it has passed."""
+        now = dt_util.now()
+        today = self.sun(event, now.date())
+        tomorrow = self.sun(event, now.date() + timedelta(days=1))
+        if today is None:
             return "—"
-        texte = aujourdhui.strftime("%H:%M")
-        if maintenant >= aujourdhui and demain is not None:
-            texte += " · tomorrow " + demain.strftime("%H:%M")
-        return texte
+        text = today.strftime("%H:%M")
+        if now >= today and tomorrow is not None:
+            text += " · tomorrow " + tomorrow.strftime("%H:%M")
+        return text
 
-    def instantane(self) -> dict:
-        """Tout ce que le panneau et la carte affichent."""
-        maintenant = dt_util.now()
-        fin_soir = self._fin_soir_affichee(maintenant)
+    def snapshot(self) -> dict:
+        """Everything the panel and the card display."""
+        now = dt_util.now()
+        evening_end = self._displayed_evening_end(now)
         return {
             "version": VERSION,
             "mode": self.mode,
-            "actif": self.actif,
-            "plage": self.plage,
-            "vide": self.vide,
-            "etat": self.texte_etat(),
-            "demarrage": self.texte_demarrage(),
-            "fin_ce_soir": fin_soir.strftime("%H:%M") if fin_soir else None,
-            "prochain": dt_util.as_local(dt_util.utc_from_timestamp(self.prochain)).strftime("%H:%M")
-            if self.actif and self.prochain else None,
-            "lever": self.texte_soleil(SUN_EVENT_SUNRISE),
-            "coucher": self.texte_soleil(SUN_EVENT_SUNSET),
-            "lampes_allumees": self.lampes_allumees(),
-            "journal": self.journal,
-            "echecs": {e: dt_util.utc_from_timestamp(t).isoformat() for e, t in self.echecs.items()},
+            "active": self.active,
+            "in_window": self.in_window,
+            "empty": self.empty,
+            "state": self.state_text(),
+            "start": self.start_text(),
+            "end_tonight": evening_end.strftime("%H:%M") if evening_end else None,
+            "next_at": dt_util.as_local(dt_util.utc_from_timestamp(self.next_at)).strftime("%H:%M")
+            if self.active and self.next_at else None,
+            "sunrise": self.sun_text(SUN_EVENT_SUNRISE),
+            "sunset": self.sun_text(SUN_EVENT_SUNSET),
+            "lit_lights": self.lit_lights(),
+            "log": self.log,
+            "failures": {e: dt_util.utc_from_timestamp(t).isoformat() for e, t in self.failures.items()},
         }
 
-    def _fin_soir_affichee(self, maintenant: datetime) -> datetime | None:
-        if self.type_seance == "soir" and self.fin_seance:
-            return self.fin_seance
-        aujourdhui = maintenant.date()
-        fin = self._fin_soir(aujourdhui)
-        return fin if fin > maintenant else self._fin_soir(aujourdhui + timedelta(days=1))
+    def _displayed_evening_end(self, now: datetime) -> datetime | None:
+        if self.session_type == "evening" and self.session_end:
+            return self.session_end
+        today = now.date()
+        end = self._evening_end(today)
+        return end if end > now else self._evening_end(today + timedelta(days=1))

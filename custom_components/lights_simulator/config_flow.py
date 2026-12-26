@@ -1,4 +1,4 @@
-"""Assistant d'installation de Lights Simulator."""
+"""Setup flow of Lights Simulator."""
 
 from __future__ import annotations
 
@@ -9,86 +9,86 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import DECL_ALARME, DECL_LES_DEUX, DECL_PERSONNES, DECLENCHEURS, DOMAIN, NOM_APPAREIL, reglages_par_defaut
-from .importation import anciens_reglages_presents, importer, lampes_depuis_entites, mode_ancien
+from .const import TRIGGER_ALARM, TRIGGER_EITHER, TRIGGER_PEOPLE, TRIGGERS, DOMAIN, DEVICE_NAME, default_settings
+from .legacy_import import legacy_settings_present, import_settings, lights_from_entities, legacy_mode
 
 
 class LightsSimulatorConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Une seule instance : déclencheur, lampes, reprise éventuelle de l'ancien simulateur."""
+    """Single instance: trigger, lights, optional import of the old simulator."""
 
-    VERSION = 1
+    VERSION = 2  # 2: English setting names
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> LightsSimulatorOptionsFlow:
-        """Bouton « Configurer » de l'intégration."""
+        """"Configure" button of the integration."""
         return LightsSimulatorOptionsFlow()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Première et unique étape."""
+        """First and only step."""
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
 
-        erreurs: dict[str, str] = {}
-        ancien = anciens_reglages_presents(self.hass)
+        errors: dict[str, str] = {}
+        legacy = legacy_settings_present(self.hass)
         if user_input is not None:
-            declencheur = user_input["declencheur"]
-            alarme = user_input.get("alarme")
-            personnes = user_input.get("personnes") or []
-            if declencheur in (DECL_ALARME, DECL_LES_DEUX) and not alarme:
-                erreurs["alarme"] = "alarme_requise"
-            if declencheur in (DECL_PERSONNES, DECL_LES_DEUX) and not personnes:
-                erreurs["personnes"] = "personnes_requises"
-            if not user_input.get("lampes"):
-                erreurs["lampes"] = "lampes_requises"
-            if not erreurs:
-                reglages = reglages_par_defaut()
-                reglages.update(declencheur=declencheur, alarme=alarme, personnes=personnes)
-                reglages["lampes"] = lampes_depuis_entites(self.hass, user_input["lampes"])
-                donnees: dict[str, Any] = {}
-                if ancien and user_input.get("importer"):
-                    reglages = importer(self.hass, reglages)
-                    donnees["mode_initial"] = mode_ancien(self.hass)
-                return self.async_create_entry(title=NOM_APPAREIL, data=donnees, options=reglages)
+            trigger = user_input["trigger"]
+            alarm = user_input.get("alarm")
+            people = user_input.get("people") or []
+            if trigger in (TRIGGER_ALARM, TRIGGER_EITHER) and not alarm:
+                errors["alarm"] = "alarm_required"
+            if trigger in (TRIGGER_PEOPLE, TRIGGER_EITHER) and not people:
+                errors["people"] = "people_required"
+            if not user_input.get("lights"):
+                errors["lights"] = "lights_required"
+            if not errors:
+                settings = default_settings()
+                settings.update(trigger=trigger, alarm=alarm, people=people)
+                settings["lights"] = lights_from_entities(self.hass, user_input["lights"])
+                data: dict[str, Any] = {}
+                if legacy and user_input.get("import"):
+                    settings = import_settings(self.hass, settings)
+                    data["initial_mode"] = legacy_mode(self.hass)
+                return self.async_create_entry(title=DEVICE_NAME, data=data, options=settings)
 
-        champs: dict[Any, Any] = {
-            vol.Required("declencheur", default=DECL_ALARME): selector.SelectSelector(
+        fields: dict[Any, Any] = {
+            vol.Required("trigger", default=TRIGGER_ALARM): selector.SelectSelector(
                 selector.SelectSelectorConfig(
-                    options=DECLENCHEURS, translation_key="declencheur",
+                    options=TRIGGERS, translation_key="trigger",
                     mode=selector.SelectSelectorMode.LIST,
                 )
             ),
-            vol.Optional("alarme"): selector.EntitySelector(
+            vol.Optional("alarm"): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="alarm_control_panel")
             ),
-            vol.Optional("personnes"): selector.EntitySelector(
+            vol.Optional("people"): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="person", multiple=True)
             ),
-            vol.Required("lampes"): selector.EntitySelector(
+            vol.Required("lights"): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="light", multiple=True)
             ),
         }
-        if ancien:
-            champs[vol.Optional("importer", default=True)] = selector.BooleanSelector()
+        if legacy:
+            fields[vol.Optional("import", default=True)] = selector.BooleanSelector()
         return self.async_show_form(
-            step_id="user", data_schema=self.add_suggested_values_to_schema(vol.Schema(champs), user_input or {}),
-            errors=erreurs,
+            step_id="user", data_schema=self.add_suggested_values_to_schema(vol.Schema(fields), user_input or {}),
+            errors=errors,
         )
 
 
 class LightsSimulatorOptionsFlow(OptionsFlow):
-    """Bouton « Configurer » : affichage du panneau dans la barre latérale.
+    """"Configure" button: show the panel in the sidebar.
 
-    Tous les autres réglages se font dans le panneau Lights Simulator.
+    All other settings are made in the Lights Simulator panel.
     """
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         options = self.config_entry.options
         if user_input is not None:
-            return self.async_create_entry(data={**options, "barre_laterale": user_input["barre_laterale"]})
+            return self.async_create_entry(data={**options, "show_in_sidebar": user_input["show_in_sidebar"]})
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
-                vol.Required("barre_laterale", default=options.get("barre_laterale", True)): selector.BooleanSelector(),
+                vol.Required("show_in_sidebar", default=options.get("show_in_sidebar", True)): selector.BooleanSelector(),
             }),
         )

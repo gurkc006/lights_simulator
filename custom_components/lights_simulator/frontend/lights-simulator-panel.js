@@ -1,43 +1,43 @@
-// Lights Simulator — panneau latéral (onglets Fonctionnement, Plages, Lampes, Rythme, Entités, Sauvegarde).
+// Lights Simulator — sidebar panel (tabs Status, Time windows, Lights, Rhythm, Entities, Backup).
 
-const DOMAINE = "lights_simulator";
-const ONGLETS = [
-  ["fonctionnement", "Status"],
-  ["plages", "Time windows"],
-  ["lampes", "Lights"],
-  ["rythme", "Rhythm"],
-  ["entites", "Entities"],
-  ["sauvegarde", "Backup"],
+const DOMAIN = "lights_simulator";
+const TABS = [
+  ["status", "Status"],
+  ["windows", "Time windows"],
+  ["lights", "Lights"],
+  ["rhythm", "Rhythm"],
+  ["entities", "Entities"],
+  ["backup", "Backup"],
 ];
-const JOURS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const MODES = [["arret", "Off"], ["auto", "Auto"], ["force", "Forced"]];
-const BORNES = [["soleil", "Sun"], ["fixe", "Fixed time"], ["lux", "Brightness"]];
-const DECLENCHEURS = [["alarme", "Alarm"], ["personnes", "People"], ["les_deux", "Either one"]];
-const ETATS_ALARME = [
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MODES = [["off", "Off"], ["auto", "Auto"], ["forced", "Forced"]];
+const BOUNDARIES = [["sun", "Sun"], ["fixed", "Fixed time"], ["lux", "Brightness"]];
+const TRIGGERS = [["alarm", "Alarm"], ["people", "People"], ["either", "Either one"]];
+const ALARM_STATES = [
   ["armed_away", "Armed away"],
   ["armed_night", "Armed night"],
   ["armed_home", "Armed home"],
   ["armed_vacation", "Armed vacation"],
   ["armed_custom_bypass", "Armed custom bypass"],
 ];
-const SI_ECLAIREE = [
-  ["autre", "Leave it off and pick another light", "Default. A light on in broad daylight fools nobody."],
-  ["quand_meme", "Turn it on anyway", "The sensor is for information only."],
+const IF_LIT = [
+  ["other", "Leave it off and pick another light", "Default. A light on in broad daylight fools nobody."],
+  ["anyway", "Turn it on anyway", "The sensor is for information only."],
   ["action", "Run an action instead", "For example, close the blinds in the room."],
 ];
 
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const heure = (iso) => {
+const clockTime = (iso) => {
   try {
     return new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   } catch (e) {
     return "";
   }
 };
-const lisible = (v) =>
-  typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) ? dateCourte(v) : v;
-const dateCourte = (iso) => {
+const readable = (v) =>
+  typeof v === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v) ? shortDate(v) : v;
+const shortDate = (iso) => {
   try {
     return new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
   } catch (e) {
@@ -49,197 +49,197 @@ class LightsSimulatorPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._onglet = "fonctionnement";
-    this._donnees = null;
-    this._lampe = null;
+    this._tab = "status";
+    this._data = null;
+    this._light = null;
     this._message = null;
-    this._erreur = null;
+    this._error = null;
   }
 
   set hass(hass) {
-    const premier = !this._hass;
+    const first = !this._hass;
     this._hass = hass;
-    if (premier) this._charger();
+    if (first) this._load();
   }
 
   set narrow(v) { this._narrow = v; }
   set panel(v) { this._panel = v; }
 
   connectedCallback() {
-    if (!this._ecoute) {
-      this.shadowRoot.addEventListener("click", (e) => this._clic(e));
-      this.shadowRoot.addEventListener("change", (e) => this._changement(e));
-      this._ecoute = true;
+    if (!this._listening) {
+      this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
+      this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
+      this._listening = true;
     }
-    this._minuterie = setInterval(() => this._charger(true), 20000);
-    this._dessiner();
+    this._timer = setInterval(() => this._load(true), 20000);
+    this._render();
   }
 
   disconnectedCallback() {
-    clearInterval(this._minuterie);
+    clearInterval(this._timer);
   }
 
   async _ws(type, extra = {}) {
-    return this._hass.callWS({ type: `${DOMAINE}/${type}`, ...extra });
+    return this._hass.callWS({ type: `${DOMAIN}/${type}`, ...extra });
   }
 
-  async _charger(silencieux = false) {
+  async _load(silent = false) {
     if (!this._hass) return;
     try {
-      this._donnees = await this._ws("etat");
-      this._erreur = null;
+      this._data = await this._ws("state");
+      this._error = null;
     } catch (err) {
-      this._erreur = err.message || String(err);
+      this._error = err.message || String(err);
     }
-    const actif = this.shadowRoot.activeElement;
-    if (silencieux && actif && ["INPUT", "SELECT", "TEXTAREA"].includes(actif.tagName)) return;
-    this._dessiner();
+    const active = this.shadowRoot.activeElement;
+    if (silent && active && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName)) return;
+    this._render();
   }
 
-  _annoncer(texte) {
-    this._message = texte;
-    this._dessiner();
-    clearTimeout(this._minuterieMessage);
-    this._minuterieMessage = setTimeout(() => {
+  _notify(text) {
+    this._message = text;
+    this._render();
+    clearTimeout(this._messageTimer);
+    this._messageTimer = setTimeout(() => {
       this._message = null;
-      this._dessiner();
+      this._render();
     }, 4000);
   }
 
-  async _apres_rechargement(texte) {
-    this._annoncer(texte);
+  async _afterReload(text) {
+    this._notify(text);
     await new Promise((r) => setTimeout(r, 2500));
-    await this._charger();
+    await this._load();
   }
 
-  // ------------------------------------------------------------ événements
+  // ------------------------------------------------------------ events
 
-  async _clic(e) {
-    const cible = e.target.closest("[data-action]");
-    if (!cible) return;
-    const d = cible.dataset;
+  async _onClick(e) {
+    const target = e.target.closest("[data-action]");
+    if (!target) return;
+    const d = target.dataset;
     try {
       switch (d.action) {
-        case "onglet":
-          this._onglet = d.valeur;
-          this._dessiner();
+        case "tab":
+          this._tab = d.value;
+          this._render();
           break;
         case "mode":
-          this._donnees = await this._ws("mode", { mode: d.valeur });
-          this._dessiner();
+          this._data = await this._ws("mode", { mode: d.value });
+          this._render();
           break;
-        case "choix":
-          await this._enregistrer(d.section, d.cle, d.valeur);
+        case "choice":
+          await this._save(d.section, d.key, d.value);
           break;
-        case "bascule":
-          await this._enregistrer(d.section, d.cle, !this._valeur(d.section, d.cle));
+        case "toggle":
+          await this._save(d.section, d.key, !this._value(d.section, d.key));
           break;
-        case "jour": {
-          const jours = new Set(this._valeur(d.section, "jours") || []);
-          const j = Number(d.valeur);
-          jours.has(j) ? jours.delete(j) : jours.add(j);
-          await this._enregistrer(d.section, "jours", [...jours].sort());
-          break;
-        }
-        case "liste": {
-          const liste = new Set(this._valeur(d.section, d.cle) || []);
-          liste.has(d.valeur) ? liste.delete(d.valeur) : liste.add(d.valeur);
-          await this._enregistrer(d.section, d.cle, [...liste]);
+        case "day": {
+          const days = new Set(this._value(d.section, "days") || []);
+          const j = Number(d.value);
+          days.has(j) ? days.delete(j) : days.add(j);
+          await this._save(d.section, "days", [...days].sort());
           break;
         }
-        case "lampe-ouvrir": {
-          const existante = this._donnees.reglages.lampes.find((l) => l.id === d.valeur);
-          this._lampe = existante
-            ? JSON.parse(JSON.stringify(existante))
-            : { entity_id: "", nom: "", utilisee: true, poids: 3, capteur: null, seuil: 50, si_eclairee: "autre",
-                action_eclairee: null, eteindre_si_eclairee: false, action_allumage: null, action_extinction: null, garder_retour: false };
-          this._dessiner();
+        case "list": {
+          const list = new Set(this._value(d.section, d.key) || []);
+          list.has(d.value) ? list.delete(d.value) : list.add(d.value);
+          await this._save(d.section, d.key, [...list]);
           break;
         }
-        case "lampe-fermer":
-          this._lampe = null;
-          this._dessiner();
+        case "light-open": {
+          const existing = this._data.settings.lights.find((l) => l.id === d.value);
+          this._light = existing
+            ? JSON.parse(JSON.stringify(existing))
+            : { entity_id: "", name: "", enabled: true, weight: 3, sensor: null, threshold: 50, if_lit: "other",
+                lit_action: null, turn_off_if_lit: false, on_action: null, off_action: null, keep_on_return: false };
+          this._render();
           break;
-        case "lampe-champ":
-          this._lampe[d.cle] = d.valeur === "true" ? true : d.valeur === "false" ? false : d.valeur;
-          this._dessiner();
+        }
+        case "light-close":
+          this._light = null;
+          this._render();
           break;
-        case "lampe-enregistrer": {
-          if (!this._lampe.entity_id || !this._lampe.nom) {
-            this._annoncer("Choose a light and give it a name.");
+        case "light-field":
+          this._light[d.key] = d.value === "true" ? true : d.value === "false" ? false : d.value;
+          this._render();
+          break;
+        case "light-save": {
+          if (!this._light.entity_id || !this._light.name) {
+            this._notify("Choose a light and give it a name.");
             return;
           }
-          const res = await this._ws("lampe_enregistrer", { lampe: this._lampe });
-          this._lampe = null;
-          if (res.recharge) await this._apres_rechargement("Light saved, reloading…");
-          else await this._charger();
+          const res = await this._ws("light_save", { light: this._light });
+          this._light = null;
+          if (res.reloaded) await this._afterReload("Light saved, reloading…");
+          else await this._load();
           break;
         }
-        case "lampe-supprimer":
-          if (!confirm(`Remove “${this._lampe.nom}” from the simulator?`)) return;
-          await this._ws("lampe_supprimer", { lampe_id: this._lampe.id });
-          this._lampe = null;
-          await this._apres_rechargement("Light removed, reloading…");
+        case "light-delete":
+          if (!confirm(`Remove “${this._light.name}” from the simulator?`)) return;
+          await this._ws("light_delete", { light_id: this._light.id });
+          this._light = null;
+          await this._afterReload("Light removed, reloading…");
           break;
-        case "lampe-tester":
-          this._donnees = await this._ws("lampe_tester", { lampe_id: d.valeur });
-          this._annoncer("Light turned on for 2 minutes.");
+        case "light-test":
+          this._data = await this._ws("light_test", { light_id: d.value });
+          this._notify("Light turned on for 2 minutes.");
           break;
-        case "sauvegarde-creer": {
-          const nom = this.shadowRoot.getElementById("nom-sauvegarde")?.value || "";
-          this._donnees = await this._ws("sauvegarde_creer", { nom });
-          this._annoncer("Backup created.");
+        case "backup-create": {
+          const name = this.shadowRoot.getElementById("name-backup")?.value || "";
+          this._data = await this._ws("backup_create", { name });
+          this._notify("Backup created.");
           break;
         }
-        case "sauvegarde-restaurer":
+        case "backup-restore":
           if (!confirm("Replace the current configuration with this backup? The current configuration will be backed up first.")) return;
-          await this._ws("sauvegarde_restaurer", { sauvegarde_id: d.valeur });
-          await this._apres_rechargement("Backup restored, reloading…");
+          await this._ws("backup_restore", { backup_id: d.value });
+          await this._afterReload("Backup restored, reloading…");
           break;
-        case "sauvegarde-supprimer":
+        case "backup-delete":
           if (!confirm("Delete this backup?")) return;
-          this._donnees = await this._ws("sauvegarde_supprimer", { sauvegarde_id: d.valeur });
-          this._dessiner();
+          this._data = await this._ws("backup_delete", { backup_id: d.value });
+          this._render();
           break;
-        case "telecharger": {
-          const donnees = await this._ws("exporter", d.valeur ? { sauvegarde_id: d.valeur } : {});
-          const blob = new Blob([JSON.stringify(donnees, null, 2)], { type: "application/json" });
-          const lien = document.createElement("a");
-          lien.href = URL.createObjectURL(blob);
-          lien.download = `lights_simulator_${(donnees.date || "").slice(0, 10)}.json`;
-          lien.click();
-          URL.revokeObjectURL(lien.href);
+        case "download": {
+          const data = await this._ws("export", d.value ? { backup_id: d.value } : {});
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(blob);
+          link.download = `lights_simulator_${(data.date || "").slice(0, 10)}.json`;
+          link.click();
+          URL.revokeObjectURL(link.href);
           break;
         }
-        case "importer":
-          this.shadowRoot.getElementById("fichier")?.click();
+        case "import":
+          this.shadowRoot.getElementById("file")?.click();
           break;
       }
     } catch (err) {
-      this._annoncer(`Error: ${err.message || err}`);
+      this._notify(`Error: ${err.message || err}`);
     }
   }
 
-  async _changement(e) {
+  async _onChange(e) {
     const el = e.target;
     const d = el.dataset;
     try {
-      if (el.id === "fichier") {
-        const fichier = el.files?.[0];
-        if (!fichier) return;
-        const donnees = JSON.parse(await fichier.text());
+      if (el.id === "file") {
+        const file = el.files?.[0];
+        if (!file) return;
+        const data = JSON.parse(await file.text());
         el.value = "";
-        if (!confirm(`Import “${fichier.name}”? The current configuration will be backed up first.`)) return;
-        await this._ws("importer", { donnees });
-        await this._apres_rechargement("Configuration imported, reloading…");
+        if (!confirm(`Import “${file.name}”? The current configuration will be backed up first.`)) return;
+        await this._ws("import", { data });
+        await this._afterReload("Configuration imported, reloading…");
         return;
       }
-      if (d.lampe) {
+      if (d.light) {
         let v = el.type === "checkbox" ? el.checked : el.value;
         if (v === "") v = null;
         else if (el.type === "number") v = Number(v);
-        this._lampe[d.lampe] = v;
-        this._dessiner();
+        this._light[d.light] = v;
+        this._render();
         return;
       }
       if (d.section) {
@@ -247,418 +247,418 @@ class LightsSimulatorPanel extends HTMLElement {
         if (v === "") v = null;
         else if (el.type === "number") v = Number(v);
         else if (el.type === "time") v = v.slice(0, 5);
-        await this._enregistrer(d.section, d.cle, v);
+        await this._save(d.section, d.key, v);
       }
     } catch (err) {
-      this._annoncer(`Error: ${err.message || err}`);
+      this._notify(`Error: ${err.message || err}`);
     }
   }
 
-  _valeur(section, cle) {
-    const r = this._donnees?.reglages || {};
-    return section === "general" ? r[cle] : (r[section] || {})[cle];
+  _value(section, key) {
+    const r = this._data?.settings || {};
+    return section === "general" ? r[key] : (r[section] || {})[key];
   }
 
-  async _enregistrer(section, cle, valeur) {
-    this._donnees = await this._ws("reglages", { section, valeurs: { [cle]: valeur } });
-    this._dessiner();
+  async _save(section, key, value) {
+    this._data = await this._ws("settings", { section, values: { [key]: value } });
+    this._render();
   }
 
-  // ------------------------------------------------------------ éléments
+  // ------------------------------------------------------------ elements
 
-  _entites(filtre) {
+  _entities(filter) {
     return Object.values(this._hass?.states || {})
-      .filter(filtre)
+      .filter(filter)
       .map((e) => [e.entity_id, e.attributes.friendly_name || e.entity_id])
       .sort((a, b) => a[1].localeCompare(b[1]));
   }
 
-  _liste(attrs, options, valeur, vide = "None") {
-    const opts = [`<option value="">${esc(vide)}</option>`]
-      .concat(options.map(([v, l]) => `<option value="${esc(v)}" ${v === valeur ? "selected" : ""}>${esc(l)}</option>`));
-    if (valeur && !options.some(([v]) => v === valeur)) opts.push(`<option value="${esc(valeur)}" selected>${esc(valeur)} (not found)</option>`);
+  _select(attrs, options, value, empty = "None") {
+    const opts = [`<option value="">${esc(empty)}</option>`]
+      .concat(options.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? "selected" : ""}>${esc(l)}</option>`));
+    if (value && !options.some(([v]) => v === value)) opts.push(`<option value="${esc(value)}" selected>${esc(value)} (not found)</option>`);
     return `<select ${attrs}>${opts.join("")}</select>`;
   }
 
-  _segment(section, cle, choix, valeur, label) {
-    return `<div class="seg" role="group" aria-label="${esc(label)}">${choix
-      .map(([v, l]) => `<button type="button" class="${v === valeur ? "on" : ""}" aria-pressed="${v === valeur}" data-action="choix" data-section="${section}" data-cle="${cle}" data-valeur="${v}">${esc(l)}</button>`)
+  _segment(section, key, choice, value, label) {
+    return `<div class="seg" role="group" aria-label="${esc(label)}">${choice
+      .map(([v, l]) => `<button type="button" class="${v === value ? "on" : ""}" aria-pressed="${v === value}" data-action="choice" data-section="${section}" data-key="${key}" data-value="${v}">${esc(l)}</button>`)
       .join("")}</div>`;
   }
 
-  _jours(section, jours) {
-    return `<div class="chips" role="group" aria-label="Days">${JOURS.map((j, i) => {
-      const on = (jours || []).includes(i);
-      return `<button type="button" class="chip ${on ? "on" : ""}" aria-pressed="${on}" data-action="jour" data-section="${section}" data-valeur="${i}">${j}</button>`;
+  _days(section, days) {
+    return `<div class="chips" role="group" aria-label="Days">${DAYS.map((j, i) => {
+      const on = (days || []).includes(i);
+      return `<button type="button" class="chip ${on ? "on" : ""}" aria-pressed="${on}" data-action="day" data-section="${section}" data-value="${i}">${j}</button>`;
     }).join("")}</div>`;
   }
 
-  _champ(label, section, cle, type, valeur, unite = "") {
-    const id = `${section}-${cle}`;
-    return `<div class="row"><label for="${id}">${esc(label)}</label><span><input id="${id}" type="${type}" value="${esc(valeur ?? "")}" data-section="${section}" data-cle="${cle}">${unite ? ` ${esc(unite)}` : ""}</span></div>`;
+  _field(label, section, key, type, value, unit = "") {
+    const id = `${section}-${key}`;
+    return `<div class="row"><label for="${id}">${esc(label)}</label><span><input id="${id}" type="${type}" value="${esc(value ?? "")}" data-section="${section}" data-key="${key}">${unit ? ` ${esc(unit)}` : ""}</span></div>`;
   }
 
-  _interrupteur(label, section, cle, valeur) {
-    return `<div class="row"><span>${esc(label)}</span><button type="button" class="sw ${valeur ? "on" : ""}" role="switch" aria-checked="${!!valeur}" aria-label="${esc(label)}" data-action="bascule" data-section="${section}" data-cle="${cle}"><span></span></button></div>`;
+  _switch(label, section, key, value) {
+    return `<div class="row"><span>${esc(label)}</span><button type="button" class="sw ${value ? "on" : ""}" role="switch" aria-checked="${!!value}" aria-label="${esc(label)}" data-action="toggle" data-section="${section}" data-key="${key}"><span></span></button></div>`;
   }
 
-  _info(texte) {
-    return `<div class="info">${esc(texte)}</div>`;
+  _info(text) {
+    return `<div class="info">${esc(text)}</div>`;
   }
 
-  // ------------------------------------------------------------ onglets
+  // ------------------------------------------------------------ tabs
 
-  _fonctionnement() {
-    const i = this._donnees.instantane;
-    const pill = i.mode === "arret" ? "gris" : i.actif ? "orange" : "bleu";
-    const lampes = i.lampes_allumees.length
-      ? i.lampes_allumees.map((l) => `<div class="row"><span>${esc(l.nom)}</span><span class="nowrap">until ${heure(l.fin)} <span class="k">· ${l.reste} min</span></span></div>`).join("")
+  _statusTab() {
+    const i = this._data.snapshot;
+    const pill = i.mode === "off" ? "gray" : i.active ? "orange" : "blue";
+    const lights = i.lit_lights.length
+      ? i.lit_lights.map((l) => `<div class="row"><span>${esc(l.name)}</span><span class="nowrap">until ${clockTime(l.end)} <span class="k">· ${l.remaining} min</span></span></div>`).join("")
       : `<p class="k">None at the moment.</p>`;
-    const journal = i.journal.length
-      ? i.journal.slice(0, 12).map((j) => `<div class="row debut"><span class="k heure">${heure(j.t)}</span><span>${esc(j.texte)}</span></div>`).join("")
+    const log = i.log.length
+      ? i.log.slice(0, 12).map((j) => `<div class="row start"><span class="k clockTime">${clockTime(j.t)}</span><span>${esc(j.text)}</span></div>`).join("")
       : `<p class="k">Nothing yet.</p>`;
-    const echecs = Object.keys(i.echecs || {});
+    const failures = Object.keys(i.failures || {});
     return `
       <section class="card">
         <h2>Status</h2>
-        <div class="etat"><span class="pill ${pill}">${esc(i.etat)}</span></div>
-        <div class="seg" role="group" aria-label="Mode">${MODES.map(([v, l]) => `<button type="button" class="${v === i.mode ? "on" : ""}" aria-pressed="${v === i.mode}" data-action="mode" data-valeur="${v}">${l}</button>`).join("")}</div>
-        <div class="lignes">
-          <div class="row"><span class="k">House empty</span><span>${i.vide ? "Yes" : "No"}</span></div>
-          <div class="row"><span class="k">In a time window</span><span>${i.plage ? "Yes" : "No"}</span></div>
-          <div class="row"><span class="k">Start</span><span>${esc(i.demarrage)}</span></div>
-          <div class="row"><span class="k">End time drawn for tonight</span><span>${esc(i.fin_ce_soir || "—")}</span></div>
-          <div class="row"><span class="k">Next action</span><span>${esc(i.prochain || "—")}</span></div>
-          ${echecs.length ? `<div class="row"><span class="k">Lights set aside</span><span>${esc(echecs.join(", "))}</span></div>` : ""}
+        <div class="state"><span class="pill ${pill}">${esc(i.state)}</span></div>
+        <div class="seg" role="group" aria-label="Mode">${MODES.map(([v, l]) => `<button type="button" class="${v === i.mode ? "on" : ""}" aria-pressed="${v === i.mode}" data-action="mode" data-value="${v}">${l}</button>`).join("")}</div>
+        <div class="rows">
+          <div class="row"><span class="k">House empty</span><span>${i.empty ? "Yes" : "No"}</span></div>
+          <div class="row"><span class="k">In a time window</span><span>${i.in_window ? "Yes" : "No"}</span></div>
+          <div class="row"><span class="k">Start</span><span>${esc(i.start)}</span></div>
+          <div class="row"><span class="k">End time drawn for tonight</span><span>${esc(i.end_tonight || "—")}</span></div>
+          <div class="row"><span class="k">Next action</span><span>${esc(i.next_at || "—")}</span></div>
+          ${failures.length ? `<div class="row"><span class="k">Lights set aside</span><span>${esc(failures.join(", "))}</span></div>` : ""}
         </div>
       </section>
       <section class="card">
         <h2>Sun</h2>
-        <div class="soleil">
-          ${[["lever", "Sunrise", i.lever], ["coucher", "Sunset", i.coucher]].map(([c, l, v]) => {
-            const [jour, demain] = String(v || "—").split(" · ");
-            return `<div class="astre ${c}"><div class="k">${l}</div><div class="gros">${esc(jour)}</div>${demain ? `<div class="k">${esc(demain)}</div>` : ""}</div>`;
+        <div class="sun">
+          ${[["sunrise", "Sunrise", i.sunrise], ["sunset", "Sunset", i.sunset]].map(([c, l, v]) => {
+            const [day, tomorrow] = String(v || "—").split(" · ");
+            return `<div class="sunbox ${c}"><div class="k">${l}</div><div class="big">${esc(day)}</div>${tomorrow ? `<div class="k">${esc(tomorrow)}</div>` : ""}</div>`;
           }).join("")}
         </div>
       </section>
-      <section class="card"><h2>Lights turned on by the simulator</h2>${lampes}</section>
+      <section class="card"><h2>Lights turned on by the simulator</h2>${lights}</section>
       <section class="card">
         <h2>Display</h2>
-        ${this._interrupteur("Show in sidebar", "general", "barre_laterale", this._valeur("general", "barre_laterale") !== false)}
-        <p class="k petit">When hidden, the panel stays reachable from Settings → Devices &amp; services → Lights Simulator (the device's “Visit” link or the Configure button), from the Lovelace card (“Open settings” button) or at /lights-simulator.</p>
+        ${this._switch("Show in sidebar", "general", "show_in_sidebar", this._value("general", "show_in_sidebar") !== false)}
+        <p class="k small">When hidden, the panel stays reachable from Settings → Devices &amp; services → Lights Simulator (the device's “Visit” link or the Configure button), from the Lovelace card (“Open settings” button) or at /lights-simulator.</p>
       </section>
-      <section class="card"><h2>Log</h2>${journal}</section>`;
+      <section class="card"><h2>Log</h2>${log}</section>`;
   }
 
-  _capteursLux() {
-    return this._entites((e) => e.entity_id.startsWith("sensor.") && e.attributes.device_class === "illuminance");
+  _luxSensors() {
+    return this._entities((e) => e.entity_id.startsWith("sensor.") && e.attributes.device_class === "illuminance");
   }
 
-  _plages() {
-    const r = this._donnees.reglages;
-    const s = r.soir, m = r.matin;
-    const lux = this._capteursLux();
-    const i = this._donnees.instantane;
-    let debut = "";
-    if (s.debut_mode === "soleil") {
-      debut = this._champ("Minutes after sunset (±)", "soir", "decalage_coucher", "number", s.decalage_coucher) +
-        this._info(`Sunset today: ${i.coucher}`);
-    } else if (s.debut_mode === "fixe") {
-      debut = this._champ("Start time", "soir", "heure_debut", "time", s.heure_debut);
+  _windowsTab() {
+    const r = this._data.settings;
+    const s = r.evening, m = r.morning;
+    const lux = this._luxSensors();
+    const i = this._data.snapshot;
+    let start = "";
+    if (s.start_mode === "sun") {
+      start = this._field("Minutes after sunset (±)", "evening", "sunset_offset", "number", s.sunset_offset) +
+        this._info(`Sunset today: ${i.sunset}`);
+    } else if (s.start_mode === "fixed") {
+      start = this._field("Start time", "evening", "start_time", "time", s.start_time);
     } else {
-      debut = `<div class="row"><label for="soir-lux">Outdoor light sensor</label>${this._liste('id="soir-lux" data-section="soir" data-cle="lux_capteur"', lux, s.lux_capteur, "Choose…")}</div>` +
-        this._champ("Start when brightness drops below", "soir", "lux_seuil", "number", s.lux_seuil, "lx") +
-        this._champ("For at least", "soir", "lux_duree", "number", s.lux_duree, "min") +
-        this._champ("Not before", "soir", "lux_pas_avant", "time", s.lux_pas_avant) +
+      start = `<div class="row"><label for="evening-lux">Outdoor light sensor</label>${this._select('id="evening-lux" data-section="evening" data-key="lux_sensor"', lux, s.lux_sensor, "Choose…")}</div>` +
+        this._field("Start when brightness drops below", "evening", "lux_threshold", "number", s.lux_threshold, "lx") +
+        this._field("For at least", "evening", "lux_duration", "number", s.lux_duration, "min") +
+        this._field("Not before", "evening", "lux_not_before", "time", s.lux_not_before) +
         this._info(lux.length ? "If the sensor does not respond, the sun is used instead." : "No light sensor found: the sun is used instead.");
     }
-    let fin = "";
-    if (m.fin_mode === "soleil") {
-      fin = this._champ("Minutes after sunrise (±)", "matin", "decalage_lever", "number", m.decalage_lever) +
-        this._info(`Sunrise today: ${i.lever}`);
-    } else if (m.fin_mode === "fixe") {
-      fin = this._champ("End time", "matin", "heure_fin", "time", m.heure_fin);
+    let end = "";
+    if (m.end_mode === "sun") {
+      end = this._field("Minutes after sunrise (±)", "morning", "sunrise_offset", "number", m.sunrise_offset) +
+        this._info(`Sunrise today: ${i.sunrise}`);
+    } else if (m.end_mode === "fixed") {
+      end = this._field("End time", "morning", "end_time", "time", m.end_time);
     } else {
-      fin = `<div class="row"><label for="matin-lux">Outdoor light sensor</label>${this._liste('id="matin-lux" data-section="matin" data-cle="lux_capteur"', lux, m.lux_capteur, "Choose…")}</div>` +
-        this._champ("Stop when brightness rises above", "matin", "lux_seuil", "number", m.lux_seuil, "lx") +
-        this._champ("At the latest", "matin", "lux_au_plus_tard", "time", m.lux_au_plus_tard) +
+      end = `<div class="row"><label for="morning-lux">Outdoor light sensor</label>${this._select('id="morning-lux" data-section="morning" data-key="lux_sensor"', lux, m.lux_sensor, "Choose…")}</div>` +
+        this._field("Stop when brightness rises above", "morning", "lux_threshold", "number", m.lux_threshold, "lx") +
+        this._field("At the latest", "morning", "lux_latest", "time", m.lux_latest) +
         this._info(lux.length ? "If the sensor does not respond, the sun is used instead." : "No light sensor found: the sun is used instead.");
     }
     return `
       <section class="card">
         <h2>Evening window</h2>
-        <p class="sous">Starts based on the sun, a set time or brightness; ends at a randomly drawn time.</p>
-        <h3>Start</h3>${this._segment("soir", "debut_mode", BORNES, s.debut_mode, "Evening start")}${debut}
+        <p class="subtitle">Starts based on the sun, a set time or brightness; ends at a randomly drawn time.</p>
+        <h3>Start</h3>${this._segment("evening", "start_mode", BOUNDARIES, s.start_mode, "Evening start")}${start}
         <h3>End</h3>
-        ${this._champ("Average time", "soir", "fin", "time", s.fin)}
-        ${this._champ("Variation (± min)", "soir", "variation", "number", s.variation)}
-        <div class="row"><span>End time drawn for tonight</span><strong>${esc(i.fin_ce_soir || "—")}</strong></div>
-        <h3>Days</h3>${this._jours("soir", s.jours)}
+        ${this._field("Average time", "evening", "end", "time", s.end)}
+        ${this._field("Variation (± min)", "evening", "variation", "number", s.variation)}
+        <div class="row"><span>End time drawn for tonight</span><strong>${esc(i.end_tonight || "—")}</strong></div>
+        <h3>Days</h3>${this._days("evening", s.days)}
       </section>
       <section class="card">
         <h2>Morning window</h2>
-        <p class="sous">Starts at a fixed time; ends based on the sun, a set time or brightness.</p>
-        ${this._interrupteur("Enable morning window", "matin", "actif", m.actif)}
-        ${m.actif ? `
-          <h3>Start</h3>${this._champ("Start time", "matin", "debut", "time", m.debut)}
-          <h3>End</h3>${this._segment("matin", "fin_mode", BORNES, m.fin_mode, "Morning end")}${fin}
-          <h3>Days</h3>${this._jours("matin", m.jours)}` : ""}
+        <p class="subtitle">Starts at a fixed time; ends based on the sun, a set time or brightness.</p>
+        ${this._switch("Enable morning window", "morning", "active", m.active)}
+        ${m.active ? `
+          <h3>Start</h3>${this._field("Start time", "morning", "start", "time", m.start)}
+          <h3>End</h3>${this._segment("morning", "end_mode", BOUNDARIES, m.end_mode, "Morning end")}${end}
+          <h3>Days</h3>${this._days("morning", m.days)}` : ""}
       </section>`;
   }
 
-  _lampes() {
-    const lignes = this._donnees.reglages.lampes.map((l) => {
-      const etat = this._hass.states[l.capteur];
-      const lux = etat && !isNaN(parseFloat(etat.state)) ? `${Math.round(parseFloat(etat.state))} lx` : "";
-      const action = l.capteur ? (SI_ECLAIREE.find((s) => s[0] === l.si_eclairee) || SI_ECLAIREE[0])[1] : "—";
+  _lights() {
+    const rows = this._data.settings.lights.map((l) => {
+      const state = this._hass.states[l.sensor];
+      const lux = state && !isNaN(parseFloat(state.state)) ? `${Math.round(parseFloat(state.state))} lx` : "";
+      const action = l.sensor ? (IF_LIT.find((s) => s[0] === l.if_lit) || IF_LIT[0])[1] : "—";
       return `<tr>
-        <td><strong>${esc(l.nom)}</strong><span class="ent">${esc(l.entity_id)}</span></td>
-        <td><span class="tag ${l.utilisee ? "oui" : "non"}">${l.utilisee ? "Yes" : "No"}</span></td>
-        <td>${esc(l.poids)}</td>
-        <td>${l.capteur ? esc(l.capteur) : "None"}${lux ? `<span class="ent">currently ${esc(lux)}</span>` : ""}</td>
-        <td class="nowrap">${l.capteur ? `${esc(l.seuil)} lx` : "—"}</td>
+        <td><strong>${esc(l.name)}</strong><span class="ent">${esc(l.entity_id)}</span></td>
+        <td><span class="tag ${l.enabled ? "yes" : "no"}">${l.enabled ? "Yes" : "No"}</span></td>
+        <td>${esc(l.weight)}</td>
+        <td>${l.sensor ? esc(l.sensor) : "None"}${lux ? `<span class="ent">currently ${esc(lux)}</span>` : ""}</td>
+        <td class="nowrap">${l.sensor ? `${esc(l.threshold)} lx` : "—"}</td>
         <td>${esc(action)}</td>
-        <td class="nowrap">${l.garder_retour ? "Keep on" : "—"}</td>
-        <td class="actions"><button type="button" class="btn" data-action="lampe-tester" data-valeur="${esc(l.id)}">Test</button><button type="button" class="btn" data-action="lampe-ouvrir" data-valeur="${esc(l.id)}">Edit</button></td>
+        <td class="nowrap">${l.keep_on_return ? "Keep on" : "—"}</td>
+        <td class="actions"><button type="button" class="btn" data-action="light-test" data-value="${esc(l.id)}">Test</button><button type="button" class="btn" data-action="light-open" data-value="${esc(l.id)}">Edit</button></td>
       </tr>`;
     }).join("");
     return `
-      <div class="entete-lampes">
+      <div class="intro-lights">
         <p>Each light has its own settings: weight, an optional light sensor and what to do when the room is already lit.</p>
-        <button type="button" class="btn primaire" data-action="lampe-ouvrir" data-valeur="">Add a light</button>
+        <button type="button" class="btn primary" data-action="light-open" data-value="">Add a light</button>
       </div>
-      <section class="card large"><div class="defile"><table>
-        <thead><tr><th>Light</th><th>Used</th><th>Weight</th><th>Light sensor</th><th>Threshold</th><th>If the room is already lit</th><th>Coming home at night</th><th><span class="masque">Actions</span></th></tr></thead>
-        <tbody>${lignes || `<tr><td colspan="8" class="k">No lights.</td></tr>`}</tbody>
+      <section class="card large"><div class="scroll"><table>
+        <thead><tr><th>Light</th><th>Used</th><th>Weight</th><th>Light sensor</th><th>Threshold</th><th>If the room is already lit</th><th>Coming home at night</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="8" class="k">No lights.</td></tr>`}</tbody>
       </table></div></section>`;
   }
 
-  _dialogLampe() {
-    const l = this._lampe;
-    const lumieres = this._entites((e) => e.entity_id.startsWith("light."));
-    const actions = this._entites((e) => /^(script|scene|automation)\./.test(e.entity_id));
-    const etat = this._hass.states[l.capteur];
-    const lux = etat && !isNaN(parseFloat(etat.state)) ? parseFloat(etat.state) : null;
-    const bornes = l.poids >= 4 ? "upper half of the on-time range" : l.poids <= 2 ? "lower half of the on-time range" : "full on-time range";
-    const choix = SI_ECLAIREE.map(([v, titre, detail]) => `
-      <button type="button" class="opt ${l.si_eclairee === v ? "on" : ""}" aria-pressed="${l.si_eclairee === v}" data-action="lampe-champ" data-cle="si_eclairee" data-valeur="${v}">
-        <span class="dot"></span><span><strong>${esc(titre)}</strong><span class="ent">${esc(detail)}</span></span>
+  _lightDialog() {
+    const l = this._light;
+    const lightEntities = this._entities((e) => e.entity_id.startsWith("light."));
+    const actions = this._entities((e) => /^(script|scene|automation)\./.test(e.entity_id));
+    const state = this._hass.states[l.sensor];
+    const lux = state && !isNaN(parseFloat(state.state)) ? parseFloat(state.state) : null;
+    const range = l.weight >= 4 ? "upper half of the on-time range" : l.weight <= 2 ? "lower half of the on-time range" : "full on-time range";
+    const choice = IF_LIT.map(([v, title, detail]) => `
+      <button type="button" class="opt ${l.if_lit === v ? "on" : ""}" aria-pressed="${l.if_lit === v}" data-action="light-field" data-key="if_lit" data-value="${v}">
+        <span class="dot"></span><span><strong>${esc(title)}</strong><span class="ent">${esc(detail)}</span></span>
       </button>`).join("");
-    const caseACocher = (cle, label) => `<label class="row"><span>${esc(label)}</span><input type="checkbox" data-lampe="${cle}" ${l[cle] ? "checked" : ""}></label>`;
+    const checkboxRow = (key, label) => `<label class="row"><span>${esc(label)}</span><input type="checkbox" data-light="${key}" ${l[key] ? "checked" : ""}></label>`;
     return `
-      <div class="voile">
-        <div class="dialogue" role="dialog" aria-modal="true" aria-label="${l.id ? "Edit light" : "Add a light"}">
-          <div class="dtete"><h2>${l.id ? "Edit light" : "Add a light"}</h2><button type="button" class="fermer" aria-label="Close" data-action="lampe-fermer">✕</button></div>
+      <div class="overlay">
+        <div class="dialog" role="dialog" aria-modal="true" aria-label="${l.id ? "Edit light" : "Add a light"}">
+          <div class="dhead"><h2>${l.id ? "Edit light" : "Add a light"}</h2><button type="button" class="close" aria-label="Close" data-action="light-close">✕</button></div>
           <div class="dsec">
             <h3>Light</h3>
-            <label class="champ">Light entity${this._liste('data-lampe="entity_id"', lumieres, l.entity_id, "Choose…")}</label>
-            <label class="champ">Display name (badge and log)<input type="text" data-lampe="nom" value="${esc(l.nom)}"></label>
-            ${caseACocher("utilisee", "Used by the simulator")}
-            <div class="row"><label for="poids">Weight (0 = never, 5 = often and for long)</label><input id="poids" type="number" min="0" max="5" data-lampe="poids" value="${esc(l.poids)}"></div>
-            <div class="info">Weight ${esc(l.poids)}: ${bornes}.</div>
+            <label class="field">Light entity${this._select('data-light="entity_id"', lightEntities, l.entity_id, "Choose…")}</label>
+            <label class="field">Display name (badge and log)<input type="text" data-light="name" value="${esc(l.name)}"></label>
+            ${checkboxRow("enabled", "Used by the simulator")}
+            <div class="row"><label for="weight">Weight (0 = never, 5 = often and for long)</label><input id="weight" type="number" min="0" max="5" data-light="weight" value="${esc(l.weight)}"></div>
+            <div class="info">Weight ${esc(l.weight)}: ${range}.</div>
           </div>
-          <div class="dsec gris">
+          <div class="dsec gray">
             <h3>Room brightness (optional)</h3>
-            <label class="champ">Light sensor${this._liste('data-lampe="capteur"', this._capteursLux(), l.capteur, "None")}</label>
-            ${l.capteur ? `
-              <div class="row"><label for="seuil">Room counts as lit from</label><span><input id="seuil" type="number" data-lampe="seuil" value="${esc(l.seuil)}"> lx</span></div>
-              ${lux !== null ? `<div class="row"><span>Right now</span><strong>${lux >= l.seuil ? "Lit" : "Dark"} (${Math.round(lux)} lx)</strong></div>` : ""}
-              <p><strong>If the room is already lit when the light is due to turn on:</strong></p>${choix}
-              ${l.si_eclairee === "action" ? `<label class="champ">Action to run (script, scene or automation)${this._liste('data-lampe="action_eclairee"', actions, l.action_eclairee, "Choose…")}</label>` : ""}
-              ${caseACocher("eteindre_si_eclairee", "Turn off early if the room becomes lit while the light is on")}` : `<div class="info">Without a sensor, the light always turns on when it is picked.</div>`}
+            <label class="field">Light sensor${this._select('data-light="sensor"', this._luxSensors(), l.sensor, "None")}</label>
+            ${l.sensor ? `
+              <div class="row"><label for="threshold">Room counts as lit from</label><span><input id="threshold" type="number" data-light="threshold" value="${esc(l.threshold)}"> lx</span></div>
+              ${lux !== null ? `<div class="row"><span>Right now</span><strong>${lux >= l.threshold ? "Lit" : "Dark"} (${Math.round(lux)} lx)</strong></div>` : ""}
+              <p><strong>If the room is already lit when the light is due to turn on:</strong></p>${choice}
+              ${l.if_lit === "action" ? `<label class="field">Action to run (script, scene or automation)${this._select('data-light="lit_action"', actions, l.lit_action, "Choose…")}</label>` : ""}
+              ${checkboxRow("turn_off_if_lit", "Turn off early if the room becomes lit while the light is on")}` : `<div class="info">Without a sensor, the light always turns on when it is picked.</div>`}
           </div>
           <div class="dsec">
             <h3>Additional actions (optional)</h3>
-            <label class="champ">When the simulator turns this light on${this._liste('data-lampe="action_allumage"', actions, l.action_allumage, "None")}</label>
-            <label class="champ">When the simulator turns it off${this._liste('data-lampe="action_extinction"', actions, l.action_extinction, "None")}</label>
-            ${caseACocher("garder_retour", "Keep on when coming home at night")}
+            <label class="field">When the simulator turns this light on${this._select('data-light="on_action"', actions, l.on_action, "None")}</label>
+            <label class="field">When the simulator turns it off${this._select('data-light="off_action"', actions, l.off_action, "None")}</label>
+            ${checkboxRow("keep_on_return", "Keep on when coming home at night")}
           </div>
-          <div class="dpied">
-            ${l.id ? `<button type="button" class="btn danger" data-action="lampe-supprimer">Remove light</button>` : "<span></span>"}
-            <span><button type="button" class="btn" data-action="lampe-fermer">Cancel</button> <button type="button" class="btn primaire" data-action="lampe-enregistrer">Save</button></span>
+          <div class="dfoot">
+            ${l.id ? `<button type="button" class="btn danger" data-action="light-delete">Remove light</button>` : "<span></span>"}
+            <span><button type="button" class="btn" data-action="light-close">Cancel</button> <button type="button" class="btn primary" data-action="light-save">Save</button></span>
           </div>
         </div>
       </div>`;
   }
 
-  _rythme() {
-    const r = this._donnees.reglages;
-    const ry = r.rythme;
-    const alarmes = this._entites((e) => e.entity_id.startsWith("alarm_control_panel."));
-    const personnes = this._entites((e) => e.entity_id.startsWith("person."));
-    const avecAlarme = r.declencheur !== "personnes";
-    const avecPersonnes = r.declencheur !== "alarme";
+  _rhythmTab() {
+    const r = this._data.settings;
+    const rhythmCfg = r.rhythm;
+    const alarms = this._entities((e) => e.entity_id.startsWith("alarm_control_panel."));
+    const people = this._entities((e) => e.entity_id.startsWith("person."));
+    const withAlarm = r.trigger !== "people";
+    const withPeople = r.trigger !== "alarm";
     return `
       <section class="card">
         <h2>Trigger (Auto mode)</h2>
-        <p class="sous">The simulation runs during a time window while the house is empty.</p>
+        <p class="subtitle">The simulation runs during a time window while the house is empty.</p>
         <h3>The house is empty when…</h3>
-        ${this._segment("general", "declencheur", DECLENCHEURS, r.declencheur, "Trigger")}
-        ${avecAlarme ? `
-          <div class="row"><label for="alarme">Alarm</label>${this._liste('id="alarme" data-section="general" data-cle="alarme"', alarmes, r.alarme, "Choose…")}</div>
-          <div class="k petit">States that count as “away”</div>
-          <div class="chips">${ETATS_ALARME.map(([v, l]) => {
-            const on = (r.etats_absence || []).includes(v);
-            return `<button type="button" class="chip ${on ? "on" : ""}" aria-pressed="${on}" data-action="liste" data-section="general" data-cle="etats_absence" data-valeur="${v}">${l}</button>`;
+        ${this._segment("general", "trigger", TRIGGERS, r.trigger, "Trigger")}
+        ${withAlarm ? `
+          <div class="row"><label for="alarm">Alarm</label>${this._select('id="alarm" data-section="general" data-key="alarm"', alarms, r.alarm, "Choose…")}</div>
+          <div class="k small">States that count as “away”</div>
+          <div class="chips">${ALARM_STATES.map(([v, l]) => {
+            const on = (r.away_states || []).includes(v);
+            return `<button type="button" class="chip ${on ? "on" : ""}" aria-pressed="${on}" data-action="list" data-section="general" data-key="away_states" data-value="${v}">${l}</button>`;
           }).join("")}</div>` : ""}
-        ${avecPersonnes ? `
-          <div class="k petit">People (everyone away = house empty)</div>
-          <div class="chips">${personnes.map(([v, l]) => {
-            const on = (r.personnes || []).includes(v);
-            return `<button type="button" class="chip ${on ? "on" : ""}" aria-pressed="${on}" data-action="liste" data-section="general" data-cle="personnes" data-valeur="${esc(v)}">${esc(l)}</button>`;
+        ${withPeople ? `
+          <div class="k small">People (everyone away = house empty)</div>
+          <div class="chips">${people.map(([v, l]) => {
+            const on = (r.people || []).includes(v);
+            return `<button type="button" class="chip ${on ? "on" : ""}" aria-pressed="${on}" data-action="list" data-section="general" data-key="people" data-value="${esc(v)}">${esc(l)}</button>`;
           }).join("") || `<span class="k">No people in Home Assistant.</span>`}</div>` : ""}
-        ${this._champ("Delay before the house counts as empty", "general", "delai_vide", "number", r.delai_vide, "min")}
+        ${this._field("Delay before the house counts as empty", "general", "empty_delay", "number", r.empty_delay, "min")}
         <div class="row"><span class="k">Source temporarily unavailable</span><span>keep the previous state</span></div>
         <div class="row"><span class="k">When someone returns</span><span>turn off its lights, except “keep on” lights at night</span></div>
       </section>
       <section class="card">
         <h2>Rhythm</h2>
-        <p class="sous">Durations are drawn at random each time a light turns on.</p>
-        ${this._champ("Minimum on time", "rythme", "allumage_min", "number", ry.allumage_min, "min")}
-        ${this._champ("Maximum on time", "rythme", "allumage_max", "number", ry.allumage_max, "min")}
-        ${this._champ("Minimum pause between attempts", "rythme", "pause_min", "number", ry.pause_min, "min")}
-        ${this._champ("Maximum pause between attempts", "rythme", "pause_max", "number", ry.pause_max, "min")}
-        ${this._champ("Maximum lights on at the same time", "rythme", "simultanees", "number", ry.simultanees)}
+        <p class="subtitle">Durations are drawn at random each time a light turns on.</p>
+        ${this._field("Minimum on time", "rhythm", "on_min", "number", rhythmCfg.on_min, "min")}
+        ${this._field("Maximum on time", "rhythm", "on_max", "number", rhythmCfg.on_max, "min")}
+        ${this._field("Minimum pause between attempts", "rhythm", "pause_min", "number", rhythmCfg.pause_min, "min")}
+        ${this._field("Maximum pause between attempts", "rhythm", "pause_max", "number", rhythmCfg.pause_max, "min")}
+        ${this._field("Maximum lights on at the same time", "rhythm", "max_simultaneous", "number", rhythmCfg.max_simultaneous)}
       </section>
       <section class="card">
         <h2>Light check</h2>
-        <p class="sous">A light that does not respond is set aside.</p>
-        ${this._champ("Wait for confirmation that the light is on", "rythme", "confirmation_s", "number", ry.confirmation_s, "s")}
-        ${this._champ("Set aside an unresponsive light for", "rythme", "ecart_min", "number", ry.ecart_min, "min")}
+        <p class="subtitle">A light that does not respond is set aside.</p>
+        ${this._field("Wait for confirmation that the light is on", "rhythm", "confirmation_s", "number", rhythmCfg.confirmation_s, "s")}
+        ${this._field("Set aside an unresponsive light for", "rhythm", "cooldown_min", "number", rhythmCfg.cooldown_min, "min")}
         <div class="row"><span class="k">After a Home Assistant restart</span><span>resume the remaining time</span></div>
       </section>`;
   }
 
-  _entitesOnglet() {
-    const lignes = this._donnees.entites
-      .map((e) => `<tr><td><code>${esc(e.entity_id)}</code></td><td>${esc(e.nom)}</td><td class="k">${esc(lisible(e.etat))}</td></tr>`)
+  _entitiesTab() {
+    const rows = this._data.entities
+      .map((e) => `<tr><td><code>${esc(e.entity_id)}</code></td><td>${esc(e.name)}</td><td class="k">${esc(readable(e.state))}</td></tr>`)
       .join("");
     return `<section class="card large">
       <h2>Entities created by Lights Simulator</h2>
-      <div class="defile"><table><thead><tr><th>Entity</th><th>Name</th><th>State</th></tr></thead><tbody>${lignes}</tbody></table></div>
-      <p class="k petit">The settings (time windows, rhythm, sensors, actions) are stored in the integration and changed from this panel; they do not create additional entities.</p>
+      <div class="scroll"><table><thead><tr><th>Entity</th><th>Name</th><th>State</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="k small">The settings (time windows, rhythm, sensors, actions) are stored in the integration and changed from this panel; they do not create additional entities.</p>
     </section>`;
   }
 
-  _sauvegarde() {
-    const liste = this._donnees.sauvegardes
+  _backupTab() {
+    const list = this._data.backups
       .map((s) => `<tr>
-        <td><strong>${esc(s.nom)}</strong><span class="ent">${esc(dateCourte(s.date))} · version ${esc(s.version || "?")} · ${s.lampes} light(s)</span></td>
+        <td><strong>${esc(s.name)}</strong><span class="ent">${esc(shortDate(s.date))} · version ${esc(s.version || "?")} · ${s.lights} light(s)</span></td>
         <td class="actions">
-          <button type="button" class="btn" data-action="sauvegarde-restaurer" data-valeur="${esc(s.id)}">Restore</button>
-          <button type="button" class="btn" data-action="telecharger" data-valeur="${esc(s.id)}">Download</button>
-          <button type="button" class="btn danger" data-action="sauvegarde-supprimer" data-valeur="${esc(s.id)}" aria-label="Delete ${esc(s.nom)}">Delete</button>
+          <button type="button" class="btn" data-action="backup-restore" data-value="${esc(s.id)}">Restore</button>
+          <button type="button" class="btn" data-action="download" data-value="${esc(s.id)}">Download</button>
+          <button type="button" class="btn danger" data-action="backup-delete" data-value="${esc(s.id)}" aria-label="Delete ${esc(s.name)}">Delete</button>
         </td></tr>`)
       .join("");
     return `
       <section class="card">
         <h2>Back up the configuration</h2>
-        <p class="sous">Keeps a copy of all settings (time windows, rhythm, lights, sensors, actions) in Home Assistant. The last 10 are kept.</p>
-        <div class="row"><label for="nom-sauvegarde">Name (optional)</label><input id="nom-sauvegarde" type="text" placeholder="E.g. winter settings" class="large"></div>
-        <div class="boutons"><button type="button" class="btn primaire" data-action="sauvegarde-creer">Create a backup</button></div>
+        <p class="subtitle">Keeps a copy of all settings (time windows, rhythm, lights, sensors, actions) in Home Assistant. The last 10 are kept.</p>
+        <div class="row"><label for="name-backup">Name (optional)</label><input id="name-backup" type="text" placeholder="E.g. winter settings" class="large"></div>
+        <div class="buttons"><button type="button" class="btn primary" data-action="backup-create">Create a backup</button></div>
       </section>
       <section class="card">
         <h2>File</h2>
-        <p class="sous">To keep the configuration outside Home Assistant or copy it to another installation.</p>
-        <div class="boutons">
-          <button type="button" class="btn" data-action="telecharger" data-valeur="">Download the current configuration</button>
-          <button type="button" class="btn" data-action="importer">Import a file…</button>
-          <input id="fichier" type="file" accept="application/json,.json" hidden>
+        <p class="subtitle">To keep the configuration outside Home Assistant or copy it to another installation.</p>
+        <div class="buttons">
+          <button type="button" class="btn" data-action="download" data-value="">Download the current configuration</button>
+          <button type="button" class="btn" data-action="import">Import a file…</button>
+          <input id="file" type="file" accept="application/json,.json" hidden>
         </div>
-        <p class="k petit">Before every restore or import, a “Before…” backup of the current configuration is created automatically.</p>
+        <p class="k small">Before every restore or import, a “Before…” backup of the current configuration is created automatically.</p>
       </section>
       <section class="card large">
         <h2>Saved backups</h2>
-        <div class="defile"><table><tbody>${liste || `<tr><td class="k">No backups yet.</td></tr>`}</tbody></table></div>
+        <div class="scroll"><table><tbody>${list || `<tr><td class="k">No backups yet.</td></tr>`}</tbody></table></div>
       </section>`;
   }
 
-  // ------------------------------------------------------------ dessin
+  // ------------------------------------------------------------ rendering
 
-  _dessiner() {
+  _render() {
     if (!this.shadowRoot) return;
-    let contenu;
-    if (this._erreur && !this._donnees) contenu = `<section class="card"><h2>Lights Simulator</h2><p>${esc(this._erreur)}</p></section>`;
-    else if (!this._donnees) contenu = `<section class="card"><p class="k">Loading…</p></section>`;
-    else contenu = {
-      fonctionnement: () => this._fonctionnement(),
-      plages: () => this._plages(),
-      lampes: () => this._lampes(),
-      rythme: () => this._rythme(),
-      entites: () => this._entitesOnglet(),
-      sauvegarde: () => this._sauvegarde(),
-    }[this._onglet]();
-    const version = this._donnees?.instantane?.version || "";
+    let content;
+    if (this._error && !this._data) content = `<section class="card"><h2>Lights Simulator</h2><p>${esc(this._error)}</p></section>`;
+    else if (!this._data) content = `<section class="card"><p class="k">Loading…</p></section>`;
+    else content = {
+      status: () => this._statusTab(),
+      windows: () => this._windowsTab(),
+      lights: () => this._lights(),
+      rhythm: () => this._rhythmTab(),
+      entities: () => this._entitiesTab(),
+      backup: () => this._backupTab(),
+    }[this._tab]();
+    const version = this._data?.snapshot?.version || "";
     this.shadowRoot.innerHTML = `
       <style>${STYLE}</style>
-      <div class="barre">
-        <div class="titre">
+      <div class="topbar">
+        <div class="title">
           ${this._narrow ? `<button type="button" class="menu" aria-label="Menu" onclick="this.getRootNode().host.dispatchEvent(new Event('hass-toggle-menu',{bubbles:true,composed:true}))">☰</button>` : ""}
           <h1>Lights Simulator</h1><span class="k">${esc(version)}</span>
         </div>
-        <nav aria-label="Tabs">${ONGLETS.map(([v, l]) => `<button type="button" class="onglet ${v === this._onglet ? "on" : ""}" aria-current="${v === this._onglet ? "page" : "false"}" data-action="onglet" data-valeur="${v}">${l}</button>`).join("")}</nav>
+        <nav aria-label="Tabs">${TABS.map(([v, l]) => `<button type="button" class="tab ${v === this._tab ? "on" : ""}" aria-current="${v === this._tab ? "page" : "false"}" data-action="tab" data-value="${v}">${l}</button>`).join("")}</nav>
       </div>
       ${this._message ? `<div class="message" role="status">${esc(this._message)}</div>` : ""}
-      <main class="${["lampes", "entites"].includes(this._onglet) ? "pile" : "grille"}">${contenu}</main>
-      ${this._lampe ? this._dialogLampe() : ""}`;
+      <main class="${["lights", "entities"].includes(this._tab) ? "stack" : "grid"}">${content}</main>
+      ${this._light ? this._lightDialog() : ""}`;
   }
 }
 
 const STYLE = `
-  :host { display: block; min-height: 100vh; background: var(--primary-background-color, #f5f5f5); color: var(--primary-text-color, #212121); font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif); --bleu: var(--primary-color, #0277bd); }
-  .barre { background: var(--app-header-background-color, var(--card-background-color, #fff)); color: var(--app-header-text-color, inherit); border-bottom: 1px solid var(--divider-color, #e0e0e0); padding: 12px 16px 0; }
-  .titre { display: flex; align-items: baseline; gap: 12px; } h1 { margin: 0; font-size: 22px; font-weight: 500; }
+  :host { display: block; min-height: 100vh; background: var(--primary-background-color, #f5f5f5); color: var(--primary-text-color, #212121); font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif); --blue: var(--primary-color, #0277bd); }
+  .topbar { background: var(--app-header-background-color, var(--card-background-color, #fff)); color: var(--app-header-text-color, inherit); border-bottom: 1px solid var(--divider-color, #e0e0e0); padding: 12px 16px 0; }
+  .title { display: flex; align-items: baseline; gap: 12px; } h1 { margin: 0; font-size: 22px; font-weight: 500; }
   .menu { border: 0; background: none; font-size: 20px; color: inherit; min-width: 44px; min-height: 44px; cursor: pointer; }
   nav { display: flex; flex-wrap: wrap; gap: 2px; margin-top: 8px; }
-  .onglet { border: 0; background: none; padding: 12px 14px; font-family: inherit; font-size: 14px; font-weight: 500; color: var(--secondary-text-color, #616161); border-bottom: 2px solid transparent; cursor: pointer; min-height: 44px; }
-  .onglet.on { color: var(--bleu); border-bottom-color: var(--bleu); }
+  .tab { border: 0; background: none; padding: 12px 14px; font-family: inherit; font-size: 14px; font-weight: 500; color: var(--secondary-text-color, #616161); border-bottom: 2px solid transparent; cursor: pointer; min-height: 44px; }
+  .tab.on { color: var(--blue); border-bottom-color: var(--blue); }
   main { max-width: 1180px; margin: 0 auto; padding: 20px 16px; box-sizing: border-box; }
-  main.grille { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 20px; align-items: start; }
-  main.pile { display: flex; flex-direction: column; gap: 16px; }
+  main.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 20px; align-items: start; }
+  main.stack { display: flex; flex-direction: column; gap: 16px; }
   .card { background: var(--card-background-color, #fff); border-radius: var(--ha-card-border-radius, 12px); border: 1px solid var(--divider-color, #e0e0e0); padding: 20px; }
   .card.large { padding: 12px; }
   h2 { margin: 0 0 8px; font-size: 18px; font-weight: 500; } h3 { margin: 16px 0 4px; font-size: 14px; font-weight: 500; }
-  .sous, .k { color: var(--secondary-text-color, #616161); } .sous { margin: 0 0 8px; font-size: 13px; } .petit { font-size: 13px; margin: 8px 0 4px; }
+  .subtitle, .k { color: var(--secondary-text-color, #616161); } .subtitle { margin: 0 0 8px; font-size: 13px; } .small { font-size: 13px; margin: 8px 0 4px; }
   .row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 8px 0; border-top: 1px solid var(--divider-color, #eee); font-size: 14px; min-height: 44px; box-sizing: border-box; }
-  .row.debut { justify-content: flex-start; } .heure { min-width: 44px; }
+  .row.start { justify-content: flex-start; } .clockTime { min-width: 44px; }
   .info { font-size: 13px; color: var(--secondary-text-color, #616161); padding: 4px 0 8px; }
   input[type=number], input[type=time], input[type=text], select { border: 1px solid var(--divider-color, #bdbdbd); border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 14px; background: var(--card-background-color, #fff); color: inherit; min-height: 40px; box-sizing: border-box; }
   input[type=number] { width: 100px; text-align: right; } input[type=time] { width: 130px; } select { max-width: 280px; } input.large { width: 260px; }
   .seg { display: flex; border: 1px solid var(--divider-color, #bdbdbd); border-radius: 8px; overflow: hidden; margin: 8px 0; }
   .seg button { flex: 1; border: 0; background: transparent; padding: 8px; font-family: inherit; font-size: 13px; font-weight: 500; color: inherit; cursor: pointer; min-height: 44px; }
-  .seg button.on { background: var(--bleu); color: #fff; }
+  .seg button.on { background: var(--blue); color: #fff; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
   .chip { min-width: 52px; min-height: 44px; padding: 0 12px; border-radius: 22px; border: 1px solid var(--divider-color, #9e9e9e); background: transparent; color: inherit; font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
-  .chip.on { background: var(--bleu); border-color: var(--bleu); color: #fff; }
+  .chip.on { background: var(--blue); border-color: var(--blue); color: #fff; }
   .sw { width: 44px; height: 24px; border-radius: 12px; border: 0; background: #9e9e9e; position: relative; cursor: pointer; }
   .sw span { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 9px; background: #fff; transition: left .15s; }
-  .sw.on { background: var(--bleu); } .sw.on span { left: 23px; }
-  .etat { margin-bottom: 8px; } .pill { display: inline-block; padding: 6px 14px; border-radius: 16px; font-weight: 500; font-size: 14px; }
-  .pill.gris { background: #eeeeee; color: #424242; } .pill.orange { background: #ffe0b2; color: #6d3a00; } .pill.bleu { background: #e1f5fe; color: #01579b; }
-  .soleil { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .astre { border-radius: 10px; padding: 14px; }
-  .lever { background: #fff8e1; color: #3e2a00; } .coucher { background: #ede7f6; color: #2a1a5e; } .astre .k { color: inherit; opacity: .85; font-size: 13px; } .gros { font-size: 22px; font-weight: 500; }
-  .defile { overflow-x: auto; } table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  .sw.on { background: var(--blue); } .sw.on span { left: 23px; }
+  .state { margin-bottom: 8px; } .pill { display: inline-block; padding: 6px 14px; border-radius: 16px; font-weight: 500; font-size: 14px; }
+  .pill.gray { background: #eeeeee; color: #424242; } .pill.orange { background: #ffe0b2; color: #6d3a00; } .pill.blue { background: #e1f5fe; color: #01579b; }
+  .sun { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .sunbox { border-radius: 10px; padding: 14px; }
+  .sunrise { background: #fff8e1; color: #3e2a00; } .sunset { background: #ede7f6; color: #2a1a5e; } .sunbox .k { color: inherit; opacity: .85; font-size: 13px; } .big { font-size: 22px; font-weight: 500; }
+  .scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; font-size: 14px; }
   th { text-align: left; font-weight: 500; color: var(--secondary-text-color, #616161); font-size: 13px; padding: 10px 12px; border-bottom: 1px solid var(--divider-color, #e0e0e0); white-space: nowrap; }
   td { padding: 10px 12px; border-bottom: 1px solid var(--divider-color, #eee); vertical-align: middle; } td.actions { white-space: nowrap; text-align: right; }
   .ent { display: block; font-size: 12px; color: var(--secondary-text-color, #616161); font-weight: 400; }
-  .tag { display: inline-block; padding: 4px 10px; border-radius: 12px; font-size: 12px; font-weight: 500; } .tag.oui { background: #e8f5e9; color: #1b5e20; } .tag.non { background: #eeeeee; color: #424242; }
-  .btn { min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--divider-color, #bdbdbd); background: transparent; color: var(--bleu); font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; margin: 2px; }
-  .btn.primaire { background: var(--bleu); border-color: var(--bleu); color: #fff; } .btn.danger { color: var(--error-color, #b71c1c); border-color: transparent; }
-  .boutons { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; }
-  .entete-lampes { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; } .entete-lampes p { margin: 0; max-width: 720px; font-size: 14px; }
-  .masque { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .tag { display: inline-block; padding: 4px 10px; border-radius: 12px; font-size: 12px; font-weight: 500; } .tag.yes { background: #e8f5e9; color: #1b5e20; } .tag.no { background: #eeeeee; color: #424242; }
+  .btn { min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--divider-color, #bdbdbd); background: transparent; color: var(--blue); font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; margin: 2px; }
+  .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; } .btn.danger { color: var(--error-color, #b71c1c); border-color: transparent; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; }
+  .intro-lights { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; } .intro-lights p { margin: 0; max-width: 720px; font-size: 14px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   code { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
   td.nowrap, .nowrap { white-space: nowrap; }
   .message { max-width: 1148px; margin: 12px auto 0; padding: 10px 16px; border-radius: 8px; background: #e1f5fe; color: #01579b; font-size: 14px; }
-  .voile { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; justify-content: center; align-items: flex-start; overflow-y: auto; padding: 24px 12px; z-index: 10; }
-  .dialogue { width: min(640px, 100%); background: var(--card-background-color, #fff); border-radius: 16px; overflow: hidden; }
-  .dtete { display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; } .dtete h2 { margin: 0; }
-  .fermer { border: 0; background: none; font-size: 18px; min-width: 44px; min-height: 44px; cursor: pointer; color: inherit; }
-  .dsec { padding: 12px 24px 16px; border-top: 1px solid var(--divider-color, #eee); } .dsec.gris { background: var(--secondary-background-color, #fafafa); } .dsec h3 { margin-top: 4px; }
-  .champ { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--secondary-text-color, #616161); margin-bottom: 12px; } .champ select, .champ input { max-width: none; width: 100%; color: var(--primary-text-color, #212121); }
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; justify-content: center; align-items: flex-start; overflow-y: auto; padding: 24px 12px; z-index: 10; }
+  .dialog { width: min(640px, 100%); background: var(--card-background-color, #fff); border-radius: 16px; overflow: hidden; }
+  .dhead { display: flex; justify-content: space-between; align-items: center; padding: 16px 24px; } .dhead h2 { margin: 0; }
+  .close { border: 0; background: none; font-size: 18px; min-width: 44px; min-height: 44px; cursor: pointer; color: inherit; }
+  .dsec { padding: 12px 24px 16px; border-top: 1px solid var(--divider-color, #eee); } .dsec.gray { background: var(--secondary-background-color, #fafafa); } .dsec h3 { margin-top: 4px; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--secondary-text-color, #616161); margin-bottom: 12px; } .field select, .field input { max-width: none; width: 100%; color: var(--primary-text-color, #212121); }
   .opt { display: flex; gap: 12px; align-items: flex-start; width: 100%; text-align: left; padding: 10px 12px; margin-bottom: 8px; border-radius: 8px; border: 1px solid var(--divider-color, #e0e0e0); background: var(--card-background-color, #fff); color: inherit; font-family: inherit; font-size: 14px; cursor: pointer; }
-  .opt.on { border-color: var(--bleu); } .dot { flex: none; width: 18px; height: 18px; border-radius: 9px; border: 2px solid #757575; box-sizing: border-box; margin-top: 1px; } .opt.on .dot { border-color: var(--bleu); background: var(--bleu); }
-  .dpied { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 24px; border-top: 1px solid var(--divider-color, #eee); }
+  .opt.on { border-color: var(--blue); } .dot { flex: none; width: 18px; height: 18px; border-radius: 9px; border: 2px solid #757575; box-sizing: border-box; margin-top: 1px; } .opt.on .dot { border-color: var(--blue); background: var(--blue); }
+  .dfoot { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 24px; border-top: 1px solid var(--divider-color, #eee); }
   input[type=checkbox] { width: 20px; height: 20px; }
 `;
 
