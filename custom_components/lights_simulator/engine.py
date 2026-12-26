@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import logging
 import random
 from datetime import date, datetime, timedelta
@@ -24,6 +23,7 @@ from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.util import dt as dt_util
 
 from . import logic
+from .config import normalize_settings
 from .const import (
     BOUNDARY_LUX,
     TRIGGER_ALARM,
@@ -38,29 +38,16 @@ from .const import (
     MODE_FORCED,
     BACKUPS_MAX,
     IF_LIT_ACTION,
-    IF_LIT_OTHER,
+    IF_LIT_ANYWAY,
+    PERIOD_OFF,
     SIGNAL_UPDATE,
     VERSION,
-    default_light,
-    default_settings,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 UNAVAILABLE = ("unknown", "unavailable", "", None)
 INTERVAL = timedelta(seconds=30)
-
-
-def merge(default: Any, value: Any) -> Any:
-    """Complete settings with the default values (recursive on dicts)."""
-    if isinstance(default, dict) and isinstance(value, dict):
-        res = copy.deepcopy(default)
-        for key, val in value.items():
-            res[key] = merge(default.get(key), val) if key in default else copy.deepcopy(val)
-        return res
-    if value is None:
-        return copy.deepcopy(default)
-    return copy.deepcopy(value)
 
 
 class Engine:
@@ -86,7 +73,7 @@ class Engine:
         self.lux_below_since: float | None = None
         self.log: list[dict] = []
         self.started_at: float | None = None
-        self.next_at: float = 0
+        self.plan: dict[str, dict] = {}  # light entity -> {"key": period, "at": next turn, "end": period end}
         self.empty: bool = False
         self.away_since: float | None = None
         self.active: bool = False
@@ -96,19 +83,19 @@ class Engine:
         self.in_window: bool = False
         self.session_end: datetime | None = None
         self.session_type: str | None = None
+        self.session_day: date | None = None
+        self._lit_noted: set[str] = set()
 
     # ------------------------------------------------------------------ settings
 
     @property
     def settings(self) -> dict:
-        """Full settings (entry options completed with the defaults, lights included)."""
-        settings = merge(default_settings(), dict(self.entry.options))
-        settings["lights"] = [
-            merge(default_light(l.get("id", ""), l.get("entity_id", ""), l.get("name") or l.get("entity_id", "")), l)
-            for l in settings.get("lights") or []
-            if isinstance(l, dict)
-        ]
-        return settings
+        """Full settings (entry options completed with the defaults, lights and profiles included)."""
+        return normalize_settings(dict(self.entry.options))
+
+    @staticmethod
+    def _profiles(settings: dict) -> dict[int, dict]:
+        return {p["id"]: p for p in settings["profiles"]}
 
     def light(self, light_id: str) -> dict | None:
         """Settings of a light by its ID."""
@@ -131,6 +118,7 @@ class Engine:
             self._forget_future_ends()
         if old["morning"].get("variation") != new.get("morning", {}).get("variation"):
             self._forget_morning_offsets()
+        self._forget_changed_plans(old)
         if reload:
             await self._save_now()
             self.hass.async_create_task(self.hass.config_entries.async_reload(self.entry.entry_id))
@@ -140,8 +128,17 @@ class Engine:
     def _forget_future_ends(self) -> None:
         """After a change of end or variation, drop draws that have not started yet."""
         now = dt_util.now().timestamp()
-        current = self.session_end.timestamp() if self.session_end and self.session_type == "evening" else None
-        self.ends = {j: t for j, t in self.ends.items() if t <= now or t == current}
+        current = self.session_day.isoformat() if self.session_day and self.session_type == "evening" else None
+        self.ends = {j: t for j, t in self.ends.items() if t <= now or j == current}
+
+    def _forget_changed_plans(self, old: dict) -> None:
+        """Plan the next turn again for lights whose profile was changed."""
+        def by_entity(settings: dict) -> dict[str, dict]:
+            profiles = self._profiles(settings)
+            return {l["entity_id"]: {**profiles[l["profile"]], "name": ""} for l in settings["lights"]}
+
+        before, after = by_entity(old), by_entity(self.settings)
+        self.plan = {e: p for e, p in self.plan.items() if e in after and before.get(e) == after[e]}
 
     def _forget_morning_offsets(self) -> None:
         """After a change of the morning variation, draw again, except for a morning in progress."""
@@ -163,7 +160,7 @@ class Engine:
         self.lux_below_since = data.get("lux_below_since")
         self.log = data.get("log", [])
         self.started_at = data.get("started_at")
-        self.next_at = data.get("next_at", 0)
+        self.plan = data.get("plan", {})
         self.empty = data.get("empty", False)
         self.away_since = data.get("away_since")
         self.active = data.get("active", False)
@@ -231,13 +228,14 @@ class Engine:
             now = dt_util.now()
             self._update_empty(now)
             self._update_lux(now)
-            self.in_window, self.session_end, self.session_type = self._session(now)
+            self.in_window, self.session_end, self.session_type, self.session_day = self._session(now)
             active = self.in_window and (
                 self.mode == MODE_FORCED or (self.mode == MODE_AUTO and self.empty)
             )
-            if active and not self.active:
+            starting = active and not self.active
+            if starting:
                 self.started_at = now.timestamp()
-                self.next_at = now.timestamp() + 60
+                self.plan.clear()
                 self._record("Simulation started")
             elif not active and self.active:
                 await self._stop_simulation()
@@ -248,8 +246,7 @@ class Engine:
 
             if active:
                 await self._turn_off_lit_rooms()
-                if ts >= self.next_at and self.session_end is not None:
-                    await self._attempt(now)
+                await self._run_lights(now, starting)
             self._save()
         self._notify()
 
@@ -403,62 +400,140 @@ class Engine:
             available,
         )
 
-    def _session(self, now: datetime) -> tuple[bool, datetime | None, str | None]:
-        r = self.settings
-        today = now.date()
-        for day in (today, today - timedelta(days=1)):
-            if not logic.day_selected(r["evening"].get("days"), day):
-                continue
+    def _window(self, kind: str, day: date, r: dict) -> tuple[datetime | None, datetime] | None:
+        """Evening or morning window of a day, None if there is none. Start None: not known yet (brightness)."""
+        if not logic.day_selected(r[kind].get("days"), day):
+            return None
+        if kind == "evening":
             start, _ = self.evening_start(day)
             end = self._evening_end(day)
-            if start is not None and start <= now < end:
-                return True, end, "evening"
-        morning = r["morning"]
-        if morning.get("active") and logic.day_selected(morning.get("days"), today):
-            start = self.morning_start(today)
-            end, _ = self.morning_end(today)
-            if end is not None and start <= now < end:
-                return True, end, "morning"
-        return False, None, None
+        else:
+            if not r["morning"].get("active"):
+                return None
+            start = self.morning_start(day)
+            end, _ = self.morning_end(day)
+        if end is None or (start is not None and start >= end):
+            return None
+        return start, end
+
+    def _period(self, profile: dict, kind: str, day: date, r: dict) -> tuple[datetime | None, datetime] | None:
+        """Period of a profile within a window of a day."""
+        window = self._window(kind, day, r)
+        if window is None:
+            return None
+        return logic.profile_period(
+            profile[kind], *window, day, dt_util.get_default_time_zone(), evening=kind == "evening"
+        )
+
+    @staticmethod
+    def _used_profiles(r: dict) -> list[dict]:
+        used = {l["profile"] for l in r["lights"] if l.get("enabled")}
+        return [p for p in r["profiles"] if p["id"] in used]
+
+    @staticmethod
+    def _current_days(now: datetime) -> list[tuple[str, date]]:
+        """Windows that can be open now (an evening can last past midnight)."""
+        today = now.date()
+        return [("evening", today), ("evening", today - timedelta(days=1)), ("morning", today)]
+
+    def _session(self, now: datetime) -> tuple[bool, datetime | None, str | None, date | None]:
+        """Is a window or the period of a used profile open? Ends with the last one of them."""
+        r = self.settings
+        ends: list[tuple[datetime, str, date]] = []
+        for kind, day in self._current_days(now):
+            periods = [self._window(kind, day, r)] + [self._period(p, kind, day, r) for p in self._used_profiles(r)]
+            ends += [(p[1], kind, day) for p in periods if p and p[0] is not None and p[0] <= now < p[1]]
+        if not ends:
+            return False, None, None, None
+        return True, max(e[0] for e in ends), ends[0][1], ends[0][2]
 
     # ---------------------------------------------------------------- lights
 
-    async def _attempt(self, now: datetime) -> None:
+    async def _run_lights(self, now: datetime, starting: bool) -> None:
+        """Every light follows its own profile: on, pause, on… Turns on at most one light per call."""
         r = self.settings
-        rhythm_cfg = r["rhythm"]
-        self.next_at = now.timestamp() + logic.draw_pause(rhythm_cfg["pause_min"], rhythm_cfg["pause_max"], self.rng) * 60
-        if len(self._lights_really_on()) >= int(rhythm_cfg.get("max_simultaneous", 1)):
-            return
-        candidates = {
-            l["id"]: l for l in r["lights"]
-            if l.get("enabled") and int(l.get("weight", 0)) > 0
-            and l["entity_id"] not in self.active_lights
-            and l["entity_id"] not in self.failures
-            and (state := self.hass.states.get(l["entity_id"])) is not None
-            and state.state == "off"
-        }
-        while candidates:
-            choice = logic.weighted_draw([(i, int(l["weight"])) for i, l in candidates.items()], self.rng)
-            if choice is None:
-                return
-            light = candidates.pop(choice)
+        ts = now.timestamp()
+        periods: dict[int, tuple[str, datetime] | None] = {}
+        for profile in self._used_profiles(r):
+            periods[profile["id"]] = None
+            for kind, day in self._current_days(now):
+                period = self._period(profile, kind, day, r)
+                if period and period[0] is not None and period[0] <= now < period[1]:
+                    periods[profile["id"]] = (f"{kind}:{day.isoformat()}", period[1])
+                    break
+        profiles = self._profiles(r)
+
+        due, new = [], []
+        for light in r["lights"]:
+            entity_id = light["entity_id"]
+            period = periods.get(light["profile"]) if light.get("enabled") else None
+            if period is None:
+                self.plan.pop(entity_id, None)
+                continue
+            key, end = period
+            profile = profiles[light["profile"]]
+            plan = self.plan.get(entity_id)
+            if plan is None or plan["key"] != key:
+                left = int((end - now).total_seconds() // 60)
+                plan = {"key": key, "at": ts + logic.first_wait(profile["pause_max"], left, self.rng) * 60}
+                self.plan[entity_id] = plan
+                new.append(entity_id)
+            plan["end"] = end.timestamp()
+            if entity_id in self.active_lights:
+                continue
+            state = self.hass.states.get(entity_id)
+            if state is not None and state.state == "on" and plan["at"] <= ts:
+                self._plan_pause(light)  # turned on by someone else: leave it alone
+            elif state is not None and state.state == "off" and entity_id not in self.failures:
+                due.append((light, profile, end))
+        if starting and not self.active_lights:
+            # The first light comes on soon, the others follow one after the other.
+            waiting = [l["entity_id"] for l, _, _ in due if l["entity_id"] in new]
+            if waiting:
+                first = min(waiting, key=lambda e: self.plan[e]["at"])
+                self.plan[first]["at"] = min(self.plan[first]["at"], ts + 60)
+
+        for light, profile, end in sorted(due, key=lambda d: self.plan[d[0]["entity_id"]]["at"]):
+            entity_id = light["entity_id"]
+            plan = self.plan[entity_id]
+            if plan["at"] > ts:
+                break
+            if profile["counts"] and self._counted_lights(r) >= int(r["rhythm"].get("max_simultaneous", 1)):
+                plan["at"] = ts + self.rng.randint(1, 4) * 60
+                continue
             lux = self._lux_value(light.get("sensor"))
-            lit = lux is not None and lux >= float(light.get("threshold", 50))
-            if lit:
-                text = f"{light['name']}: room already lit ({lux:.0f} lx ≥ {float(light.get('threshold', 50)):.0f} lx)"
-                if light.get("if_lit", IF_LIT_OTHER) == IF_LIT_OTHER:
-                    self._record(text + ", another light picked")
-                    continue
+            threshold = float(light.get("threshold", 50))
+            if lux is not None and lux >= threshold and light.get("if_lit") != IF_LIT_ANYWAY:
+                text = f"{light['name']}: room already lit ({lux:.0f} lx ≥ {threshold:.0f} lx)"
+                self._plan_pause(light)
                 if light.get("if_lit") == IF_LIT_ACTION:
                     await self._run_action(light.get("lit_action"))
                     self._record(text + ", action run instead")
-                    return
-            duration = logic.draw_duration(int(light["weight"]), rhythm_cfg["on_min"], rhythm_cfg["on_max"], self.rng)
-            duration = logic.cap_duration(duration, self.session_end, now, self.rng)
-            if duration < 5:
-                return
+                elif entity_id not in self._lit_noted:
+                    self._lit_noted.add(entity_id)
+                    self._record(text + ", left off")
+                continue
+            duration = logic.draw_minutes(profile["on_min"], profile["on_max"], self.rng)
+            duration = logic.cap_duration(duration, end, now, self.rng)
+            if duration < min(5, profile["on_min"], profile["on_max"]):
+                plan["at"] = plan["end"]  # too close to the end of the period
+                continue
             await self._turn_on(light, duration)
             return
+
+    def _plan_pause(self, light: dict) -> None:
+        """Next turn of a light: now + a pause of its profile."""
+        plan = self.plan.get(light["entity_id"])
+        profile = self._profiles(self.settings).get(light["profile"])
+        if plan and profile:
+            pause = logic.draw_minutes(profile["pause_min"], profile["pause_max"], self.rng)
+            plan["at"] = dt_util.now().timestamp() + pause * 60
+
+    def _counted_lights(self, r: dict) -> int:
+        """Lights that are on and count toward the maximum."""
+        counts = {p["id"] for p in r["profiles"] if p["counts"]}
+        ignored = {l["entity_id"] for l in r["lights"] if l["profile"] not in counts}
+        return len(self._lights_really_on() - ignored)
 
     def _lights_really_on(self) -> set[str]:
         """Simulator lights that are on: those it turned on and those that are on
@@ -485,11 +560,13 @@ class Engine:
         else:
             gap = int(rhythm_cfg.get("cooldown_min", 30))
             self.failures[entity_id] = dt_util.now().timestamp() + gap * 60
-            self.next_at = dt_util.now().timestamp() + 60
+            if entity_id in self.plan:
+                self.plan[entity_id]["at"] = self.failures[entity_id]
             self._record(f"{light['name']}: no response, light set aside for {gap} min")
             return
         end = dt_util.now().timestamp() + duration * 60
         self.active_lights[entity_id] = end
+        self._lit_noted.discard(entity_id)
         self._schedule_turn_off(entity_id, end)
         await self._run_action(light.get("on_action"))
         self._record(f"{light['name']}: on for {duration} min")
@@ -502,6 +579,7 @@ class Engine:
         await self._call_service("light", "turn_off", {"entity_id": entity_id})
         if light:
             await self._run_action(light.get("off_action"))
+            self._plan_pause(light)
         if record:
             self._record(f"{light['name'] if light else entity_id}: turned off")
 
@@ -548,6 +626,8 @@ class Engine:
                 kept.append(light["name"])
             else:
                 await self._turn_off(entity_id, record=False)
+        self.plan.clear()
+        self._lit_noted.clear()
         if returning:
             text = "Back home: simulator lights turned off"
             if kept:
@@ -627,7 +707,7 @@ class Engine:
     async def async_restore(self, settings: dict, origin: str) -> None:
         """Replace the configuration (backup or imported file) after making a safety copy."""
         await self.async_create_backup(f"Before {origin}")
-        clean = merge(default_settings(), settings)
+        clean = normalize_settings(settings)
         # The entities of lights that disappear are removed.
         kept = {l["id"] for l in clean.get("lights", [])}
         registry = er.async_get(self.hass)
@@ -654,7 +734,7 @@ class Engine:
             "lux_below_since": self.lux_below_since,
             "log": self.log,
             "started_at": self.started_at,
-            "next_at": self.next_at,
+            "plan": self.plan,
             "empty": self.empty,
             "away_since": self.away_since,
             "active": self.active,
@@ -722,35 +802,70 @@ class Engine:
         """Next session start: (moment, is_morning, text if it depends on brightness)."""
         r = self.settings
         now = dt_util.now()
-        tz = dt_util.get_default_time_zone()
         candidates: list[tuple[datetime, bool, str | None]] = []
-        for d in range(8):
-            day = now.date() + timedelta(days=d)
-            if logic.day_selected(r["evening"].get("days"), day):
-                end = self._evening_end(day) if d < 2 else logic.at_time(day, r["evening"].get("end"), tz)
-                start, origin = self.evening_start(day)
-                if start is None and origin == BOUNDARY_LUX:
-                    not_before = logic.at_time(day, r["evening"].get("lux_not_before"), tz, "16:00")
-                    if now < end:
-                        threshold = r["evening"].get("lux_threshold", 30)
-                        candidates.append((max(not_before, now), False,
-                                          f"as soon as brightness drops below {threshold} lx (not before {not_before.strftime('%H:%M')})"))
-                        break
-                elif start is not None and start < end and now < end:
-                    candidates.append((max(start, now), False, None))
-                    break
-        morning = r["morning"]
-        if morning.get("active"):
+        for kind in ("evening", "morning"):
             for d in range(8):
                 day = now.date() + timedelta(days=d)
-                if not logic.day_selected(morning.get("days"), day):
+                window = self._window(kind, day, r)
+                if window is None:
                     continue
-                start = self.morning_start(day)
-                end, _ = self.morning_end(day)
-                if end is not None and max(start, now) < end:
-                    candidates.append((max(start, now), True, None))
+                found: list[tuple[datetime, bool, str | None]] = []
+                if window[0] is None and now < window[1] and self.evening_start(day)[1] == BOUNDARY_LUX:
+                    not_before = logic.at_time(
+                        day, r["evening"].get("lux_not_before"), dt_util.get_default_time_zone(), "16:00"
+                    )
+                    threshold = r["evening"].get("lux_threshold", 30)
+                    found.append((max(not_before, now), False,
+                                  f"as soon as brightness drops below {threshold} lx (not before {not_before.strftime('%H:%M')})"))
+                for period in [window] + [self._period(p, kind, day, r) for p in self._used_profiles(r)]:
+                    if period and period[0] is not None and now < period[1]:
+                        found.append((max(period[0], now), kind == "morning", None))
+                if found:
+                    candidates += found
                     break
         return min(candidates, key=lambda c: c[0]) if candidates else None
+
+    def next_action_text(self) -> str | None:
+        """Time of the next planned switching, on or off."""
+        if not self.active:
+            return None
+        now = dt_util.now().timestamp()
+        times = list(self.active_lights.values())
+        times += [
+            p["at"] for e, p in self.plan.items()
+            if e not in self.active_lights and p["at"] < p.get("end", 0)
+        ]
+        if not times:
+            return None
+        return dt_util.as_local(dt_util.utc_from_timestamp(max(now, min(times)))).strftime("%H:%M")
+
+    def profile_preview(self, profile: dict) -> dict[str, str]:
+        """Current or next period of a profile in the evening and in the morning, in plain words."""
+        r = self.settings
+        now = dt_util.now()
+        res = {}
+        for kind in ("evening", "morning"):
+            if profile[kind]["mode"] == PERIOD_OFF:
+                res[kind] = "Off"
+                continue
+            res[kind] = f"No {kind} window"
+            for d in range(-1, 8):
+                day = now.date() + timedelta(days=d)
+                window = self._window(kind, day, r)
+                if window is None:
+                    continue
+                period = self._period(profile, kind, day, r)
+                if (period or window)[1] <= now:
+                    continue
+                label = "Today" if d == 0 else (self._day_label(day).strip() or "Today").capitalize()
+                if period is None:
+                    res[kind] = f"{label}: not active (start is after end)"
+                elif period[0] is None:
+                    res[kind] = f"{label}: from sufficient darkness until {period[1].strftime('%H:%M')}"
+                else:
+                    res[kind] = f"{label} {period[0].strftime('%H:%M')}–{period[1].strftime('%H:%M')}"
+                break
+        return res
 
     def lit_lights(self) -> list[dict]:
         """Lights turned on by the simulator, with the remaining time."""
@@ -797,8 +912,8 @@ class Engine:
             "start": self.start_text(),
             "end_tonight": evening_end.strftime("%H:%M") if evening_end else None,
             "next_morning": self.next_morning_text(),
-            "next_at": dt_util.as_local(dt_util.utc_from_timestamp(self.next_at)).strftime("%H:%M")
-            if self.active and self.next_at else None,
+            "next_at": self.next_action_text(),
+            "profiles": {str(p["id"]): self.profile_preview(p) for p in self.settings["profiles"]},
             "sunrise": self.sun_text(SUN_EVENT_SUNRISE),
             "sunset": self.sun_text(SUN_EVENT_SUNSET),
             "lit_lights": self.lit_lights(),
@@ -807,8 +922,8 @@ class Engine:
         }
 
     def _displayed_evening_end(self, now: datetime) -> datetime | None:
-        if self.session_type == "evening" and self.session_end:
-            return self.session_end
+        if self.session_type == "evening" and self.session_day:
+            return self._evening_end(self.session_day)
         today = now.date()
         end = self._evening_end(today)
         return end if end > now else self._evening_end(today + timedelta(days=1))

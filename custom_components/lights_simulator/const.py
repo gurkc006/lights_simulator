@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lights_simulator"
-VERSION = "2026.12.1"
+VERSION = "2026.12.2"
 DEVICE_NAME = "Lights Simulator"
 
 PANEL_URL = "lights-simulator"
@@ -18,7 +18,7 @@ BACKUP_FORMAT = 1
 
 SIGNAL_UPDATE = f"{DOMAIN}_update_{{}}"
 
-PLATFORMS = ["binary_sensor", "number", "select", "sensor", "switch"]
+PLATFORMS = ["binary_sensor", "select", "sensor", "switch"]
 
 MODE_OFF = "off"
 MODE_AUTO = "auto"
@@ -44,6 +44,58 @@ IF_LIT = [IF_LIT_OTHER, IF_LIT_ANYWAY, IF_LIT_ACTION]
 DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 LOG_MAX = 30
+
+PERIOD_FULL = "full"
+PERIOD_CUSTOM = "custom"
+PERIOD_OFF = "off"
+PERIODS = [PERIOD_FULL, PERIOD_CUSTOM, PERIOD_OFF]
+
+REF_START = "start"
+REF_END = "end"
+REF_TIME = "time"
+REFS = [REF_START, REF_END, REF_TIME]
+
+PROFILES_MAX = 10
+PROFILE_EXAMPLE_IDS = (6, 7, 8)
+
+
+def default_period(mode: str = PERIOD_FULL, **values) -> dict:
+    """When a profile applies within the evening or morning window."""
+    return {
+        "mode": mode,
+        "from_ref": REF_START, "from_offset": 0, "from_time": "18:00",
+        "to_ref": REF_END, "to_offset": 0, "to_time": "22:00",
+        **values,
+    }
+
+
+def default_profile(profile_id: int, name: str) -> dict:
+    """Settings of a new profile."""
+    return {
+        "id": profile_id,
+        "name": name,
+        "on_min": 20,
+        "on_max": 60,
+        "pause_min": 15,
+        "pause_max": 45,
+        "counts": True,
+        "evening": default_period(),
+        "morning": default_period(from_time="06:00", to_time="07:00"),
+    }
+
+
+def example_profiles(ids: tuple[int, int, int]) -> list[dict]:
+    """Ready-made profiles: hallway, almost always on, bedside lamp."""
+    hallway, always, bedside = ids
+    return [
+        {**default_profile(hallway, "Hallway"), "on_min": 2, "on_max": 5, "pause_min": 45, "pause_max": 120},
+        {**default_profile(always, "Almost always on"), "on_min": 90, "on_max": 180, "pause_min": 3, "pause_max": 10,
+         "counts": False},
+        {**default_profile(bedside, "Bedside lamp"), "on_min": 25, "on_max": 35, "pause_min": 240, "pause_max": 240,
+         "counts": False,
+         "evening": default_period(PERIOD_CUSTOM, from_ref=REF_END, from_offset=-25, to_offset=10),
+         "morning": default_period(PERIOD_OFF, from_time="06:00", to_time="07:00")},
+    ]
 
 
 def default_settings() -> dict:
@@ -80,14 +132,11 @@ def default_settings() -> dict:
             "days": [0, 1, 2, 3, 4],
         },
         "rhythm": {
-            "on_min": 10,
-            "on_max": 60,
-            "pause_min": 5,
-            "pause_max": 20,
             "max_simultaneous": 2,
             "confirmation_s": 15,
             "cooldown_min": 30,
         },
+        "profiles": [default_profile(0, "Normal"), *example_profiles((1, 2, 3))],
         "lights": [],
     }
 
@@ -99,7 +148,7 @@ def default_light(light_id: str, entity_id: str, name: str) -> dict:
         "entity_id": entity_id,
         "name": name,
         "enabled": True,
-        "weight": 3,
+        "profile": 0,
         "sensor": None,
         "threshold": 50,
         "if_lit": IF_LIT_OTHER,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 from datetime import date, datetime, time, timedelta, tzinfo
 
-from .const import BOUNDARY_FIXED, BOUNDARY_LUX, BOUNDARY_SUN
+from .const import BOUNDARY_FIXED, BOUNDARY_LUX, BOUNDARY_SUN, PERIOD_CUSTOM, PERIOD_OFF, REF_START, REF_TIME
 
 
 def parse_time(value: str | None, default: str = "00:00") -> time:
@@ -107,34 +107,51 @@ def morning_start(cfg: dict, day: date, tz: tzinfo, offset: int = 0) -> datetime
     return max(start, at_time(day, "00:00", tz))
 
 
-def weighted_draw(candidates: list[tuple[str, int]], rng: random.Random) -> str | None:
-    """Draw an ID according to its weight (weight 0 = never)."""
-    urn = [cid for cid, weight in candidates for _ in range(max(0, int(weight)))]
-    return rng.choice(urn) if urn else None
-
-
-def duration_bounds(weight: int, dmin: int, dmax: int) -> tuple[int, int]:
-    """Duration bounds by weight: upper half if ≥ 4, lower half if ≤ 2, full range if 3."""
-    low, high = sorted((int(dmin), int(dmax)))
-    middle = (low + high) // 2
-    lo = middle if weight >= 4 else low
-    hi = middle if weight <= 2 else high
-    return lo, hi
-
-
-def draw_duration(weight: int, dmin: int, dmax: int, rng: random.Random) -> int:
-    """On time in minutes."""
-    lo, hi = duration_bounds(weight, dmin, dmax)
-    return rng.randint(lo, hi)
-
-
-def draw_pause(pmin: int, pmax: int, rng: random.Random) -> int:
-    """Pause in minutes before the next attempt."""
-    low, high = sorted((int(pmin), int(pmax)))
+def draw_minutes(low: int, high: int, rng: random.Random) -> int:
+    """Random number of minutes between the two bounds."""
+    low, high = sorted((int(low), int(high)))
     return rng.randint(low, high)
 
 
-def cap_duration(duration: int, session_end: datetime, now: datetime, rng: random.Random) -> int:
-    """Cap the duration so the light turns off 1 to 5 min before the session ends."""
-    remaining = int((session_end - now).total_seconds() // 60)
+def first_wait(pause_max: int, minutes_left: int, rng: random.Random) -> int:
+    """Wait before a light's first turn, so that lights do not all come on together."""
+    return rng.randint(1, max(1, min(int(pause_max), 30, minutes_left // 5)))
+
+
+def _point(cfg: dict, side: str, start: datetime | None, end: datetime, day: date, tz: tzinfo, evening: bool) -> datetime | None:
+    """Start or end of a custom period (None if it depends on a window start that is not known yet)."""
+    ref = cfg.get(f"{side}_ref")
+    if ref == REF_TIME:
+        clock_time = cfg.get(f"{side}_time")
+        return at_time(day + timedelta(days=end_day_offset(clock_time) if evening else 0), clock_time, tz)
+    base = start if ref == REF_START else end
+    return None if base is None else base + timedelta(minutes=int(cfg.get(f"{side}_offset") or 0))
+
+
+def profile_period(
+    cfg: dict, start: datetime | None, end: datetime, day: date, tz: tzinfo, evening: bool
+) -> tuple[datetime | None, datetime] | None:
+    """Period of a profile for the window [start, end) of a day.
+
+    None if the profile is off or its period is empty. The start is None while the
+    window start is not known yet (brightness mode).
+    """
+    if cfg.get("mode") == PERIOD_OFF:
+        return None
+    if cfg.get("mode") != PERIOD_CUSTOM:
+        return start, end
+    begin = _point(cfg, "from", start, end, day, tz, evening)
+    stop = _point(cfg, "to", start, end, day, tz, evening)
+    if stop is None:  # ends relative to a start that is not known yet
+        return None, end
+    if begin is not None and not evening:
+        begin = max(begin, at_time(day, "00:00", tz))
+    if begin is not None and begin >= stop:
+        return None
+    return begin, stop
+
+
+def cap_duration(duration: int, period_end: datetime, now: datetime, rng: random.Random) -> int:
+    """Cap the duration so the light turns off 1 to 5 min before its period ends."""
+    remaining = int((period_end - now).total_seconds() // 60)
     return min(duration, remaining - rng.randint(1, 5))

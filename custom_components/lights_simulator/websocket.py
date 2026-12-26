@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -11,7 +12,19 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
-from .const import BOUNDARIES, TRIGGERS, DOMAIN, MODES, IF_LIT, default_light, default_settings
+from .const import (
+    BOUNDARIES,
+    DOMAIN,
+    IF_LIT,
+    MODES,
+    PERIODS,
+    PROFILES_MAX,
+    REFS,
+    TRIGGERS,
+    default_light,
+    default_profile,
+    default_settings,
+)
 from .engine import Engine
 
 SIMPLE_SECTIONS = {"evening", "morning", "rhythm"}
@@ -19,7 +32,7 @@ GENERAL_KEYS = {"trigger", "alarm", "away_states", "people", "empty_delay", "sho
 LIGHT_RELOAD_KEYS = ("entity_id", "name", "sensor")
 CLEARABLE = {"alarm", "lux_sensor"}  # settings that can be cleared (None)
 MINIMUMS = {
-    "max_simultaneous": 1, "on_min": 1, "on_max": 1, "pause_min": 1, "pause_max": 1,
+    "max_simultaneous": 1,
     "confirmation_s": 1, "cooldown_min": 0, "empty_delay": 0, "lux_duration": 0, "variation": 0,
     "lux_threshold": 0,
 }
@@ -100,6 +113,7 @@ def async_register(hass: HomeAssistant) -> None:
     """Register the commands (once per start)."""
     for command in (
         ws_state, ws_mode, ws_settings, ws_light_save, ws_light_delete, ws_light_test,
+        ws_profile_save, ws_profile_delete, ws_profile_preview,
         ws_backup_create, ws_backup_delete, ws_backup_restore, ws_export, ws_import,
     ):
         websocket_api.async_register_command(hass, command)
@@ -154,12 +168,56 @@ async def ws_settings(hass: HomeAssistant, connection, msg: dict) -> None:
     connection.send_result(msg["id"], _full_state(hass, engine))
 
 
+_MINUTES = vol.All(vol.Coerce(int), vol.Range(min=1, max=1440))
+_OFFSET = vol.All(vol.Coerce(int), vol.Range(min=-720, max=720))
+
+
+def _name(value: Any) -> str:
+    name = str(value).strip()
+    if not 1 <= len(name) <= 40:
+        raise vol.Invalid("the name must have 1 to 40 characters")
+    return name
+
+
+def _clock(value: Any) -> str:
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(value)[:5]):
+        raise vol.Invalid("invalid time")
+    return str(value)[:5]
+
+
+def _period_schema(defaults: dict) -> vol.Schema:
+    return vol.Schema({
+        vol.Optional("mode", default=defaults["mode"]): vol.In(PERIODS),
+        **{vol.Optional(f"{side}_ref", default=defaults[f"{side}_ref"]): vol.In(REFS) for side in ("from", "to")},
+        **{vol.Optional(f"{side}_offset", default=0): _OFFSET for side in ("from", "to")},
+        **{vol.Optional(f"{side}_time", default=defaults[f"{side}_time"]): _clock for side in ("from", "to")},
+    }, extra=vol.REMOVE_EXTRA)
+
+
+_PROFILE_DEFAULTS = default_profile(0, "")
+PROFILE_SCHEMA = vol.Schema({
+    vol.Optional("id"): vol.All(int, vol.Range(min=0, max=PROFILES_MAX - 1)),
+    vol.Required("name"): _name,
+    **{vol.Optional(k, default=_PROFILE_DEFAULTS[k]): _MINUTES for k in ("on_min", "on_max", "pause_min", "pause_max")},
+    vol.Optional("counts", default=True): bool,
+    **{vol.Optional(k, default=dict): _period_schema(_PROFILE_DEFAULTS[k]) for k in ("evening", "morning")},
+}, extra=vol.REMOVE_EXTRA)
+
+
+def _checked_profile(data: dict) -> dict:
+    """Check a profile; minimum and maximum in the wrong order are swapped."""
+    profile = PROFILE_SCHEMA({k: v for k, v in data.items() if v is not None})
+    for what in ("on", "pause"):
+        profile[f"{what}_min"], profile[f"{what}_max"] = sorted((profile[f"{what}_min"], profile[f"{what}_max"]))
+    return profile
+
+
 LIGHT_SCHEMA = vol.Schema({
     vol.Optional("id"): str,
     vol.Required("entity_id"): str,
     vol.Required("name"): str,
     vol.Optional("enabled", default=True): bool,
-    vol.Optional("weight", default=3): vol.All(vol.Coerce(int), vol.Range(min=0, max=5)),
+    vol.Optional("profile"): vol.All(int, vol.Range(min=0, max=PROFILES_MAX - 1)),
     vol.Optional("sensor"): vol.Any(None, str),
     vol.Optional("threshold", default=50): vol.Coerce(float),
     vol.Optional("if_lit", default="other"): vol.In(IF_LIT),
@@ -188,6 +246,9 @@ async def ws_light_save(hass: HomeAssistant, connection, msg: dict) -> None:
         connection.send_error(msg["id"], "invalid", "The entity must be a light (light.*)")
         return
     settings = engine.settings
+    if "profile" in light and light["profile"] not in {p["id"] for p in settings["profiles"]}:
+        connection.send_error(msg["id"], "not_found", "Profile not found")
+        return
     lights = settings["lights"]
     existing = next((l for l in lights if l["id"] == light.get("id")), None)
     if any(l["entity_id"] == light["entity_id"] and l is not existing for l in lights):
@@ -199,6 +260,7 @@ async def ws_light_save(hass: HomeAssistant, connection, msg: dict) -> None:
         while light_id in ids:
             light_id, n = f"{base}_{n}", n + 1
         new_light = default_light(light_id, light["entity_id"], light["name"])
+        new_light["profile"] = settings["profiles"][0]["id"]
         new_light.update({k: v for k, v in light.items() if k != "id"})
         lights.append(new_light)
         reload = True
@@ -243,6 +305,76 @@ async def ws_light_test(hass: HomeAssistant, connection, msg: dict) -> None:
         return
     await engine.async_test_light(msg["light_id"])
     connection.send_result(msg["id"], _full_state(hass, engine))
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/profile_save", vol.Required("profile"): dict})
+@websocket_api.async_response
+async def ws_profile_save(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Add or change a profile."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
+        return
+    try:
+        profile = _checked_profile(msg["profile"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid", f"Invalid profile: {err}")
+        return
+    settings = engine.settings
+    others = [p for p in settings["profiles"] if p["id"] != profile.get("id")]
+    if any(p["name"].casefold() == profile["name"].casefold() for p in others):
+        connection.send_error(msg["id"], "duplicate", "Another profile already has this name")
+        return
+    if "id" not in profile:
+        free = [i for i in range(PROFILES_MAX) if i not in {p["id"] for p in others}]
+        if not free:
+            connection.send_error(msg["id"], "full", f"No more than {PROFILES_MAX} profiles are possible")
+            return
+        profile["id"] = free[0]
+    settings["profiles"] = sorted([*others, profile], key=lambda p: p["id"])
+    await engine.async_update_settings(settings)
+    connection.send_result(msg["id"], _full_state(hass, engine))
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/profile_delete", vol.Required("profile_id"): int})
+@websocket_api.async_response
+async def ws_profile_delete(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Delete a profile that no light uses."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
+        return
+    settings = engine.settings
+    profile_id = msg["profile_id"]
+    if profile_id not in {p["id"] for p in settings["profiles"]}:
+        connection.send_error(msg["id"], "not_found", "Profile not found")
+        return
+    users = [l["name"] for l in settings["lights"] if l["profile"] == profile_id]
+    if users:
+        connection.send_error(msg["id"], "in_use", f"This profile is used by: {', '.join(users)}")
+        return
+    if len(settings["profiles"]) == 1:
+        connection.send_error(msg["id"], "in_use", "At least one profile is needed")
+        return
+    settings["profiles"] = [p for p in settings["profiles"] if p["id"] != profile_id]
+    await engine.async_update_settings(settings)
+    connection.send_result(msg["id"], _full_state(hass, engine))
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/profile_preview", vol.Required("profile"): dict})
+@callback
+def ws_profile_preview(hass: HomeAssistant, connection, msg: dict) -> None:
+    """Periods that a profile would have, without saving it."""
+    engine = _engine(hass)
+    if engine is None:
+        _no_engine(connection, msg)
+        return
+    try:
+        profile = _checked_profile({**msg["profile"], "name": msg["profile"].get("name") or "-"})
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid", f"Invalid profile: {err}")
+        return
+    connection.send_result(msg["id"], engine.profile_preview(profile))
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/backup_create", vol.Optional("name"): str})
@@ -317,6 +449,14 @@ def validate_file(data: Any) -> dict:
         if not light.get("id") or light["id"] in ids:
             raise vol.Invalid("Invalid file: missing or duplicate light IDs")
         ids.add(light["id"])
+    if settings.get("profiles"):
+        if not isinstance(settings["profiles"], list) or not all(isinstance(p, dict) for p in settings["profiles"]):
+            raise vol.Invalid("Invalid file: invalid profiles")
+        profiles = [_checked_profile(p) for p in settings["profiles"]]
+        for unique in ({p.get("id") for p in profiles}, {p["name"].casefold() for p in profiles}):
+            if len(unique) != len(profiles) or None in unique:
+                raise vol.Invalid("Invalid file: missing or duplicate profile IDs or names")
+        settings = {**settings, "profiles": profiles}
     return settings
 
 
