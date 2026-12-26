@@ -6,18 +6,18 @@
         "description": "Randomly turns your lights on and off while the house is empty. Time windows, rhythm, light sensors and backups are set afterwards in the “Lights Simulator” panel.",
         "data": {
           "trigger": "What triggers Auto mode",
-          "alarm": "Alarm",
+          "alarm": "Alarm or switch",
           "people": "People",
           "lights": "Lights to use"
         },
         "data_description": {
-          "alarm": "Used when the alarm triggers the simulation.",
+          "alarm": "Used when the alarm triggers the simulation. Instead of an alarm, you can choose a helper, a switch or a binary sensor: on = away. This can be reversed in the panel.",
           "people": "Used when presence triggers the simulation: the house is empty when everyone is away."
         }
       }
     },
     "error": {
-      "alarm_required": "Choose the alarm.",
+      "alarm_required": "Choose the alarm or switch.",
       "people_required": "Choose at least one person.",
       "lights_required": "Choose at least one light."
     },
@@ -29,7 +29,7 @@
   "selector": {
     "trigger": {
       "options": {
-        "alarm": "The alarm is armed away",
+        "alarm": "The alarm is armed away or a switch is on",
         "people": "Everyone is away",
         "either": "Either one"
       }

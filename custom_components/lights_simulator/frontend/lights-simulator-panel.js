@@ -13,7 +13,7 @@ const TABS = [
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MODES = [["off", "Off"], ["auto", "Auto"], ["forced", "Forced"]];
 const BOUNDARIES = [["sun", "Sun"], ["fixed", "Fixed time"], ["lux", "Brightness"]];
-const TRIGGERS = [["alarm", "Alarm"], ["people", "People"], ["either", "Either one"]];
+const TRIGGERS = [["alarm", "Alarm or switch"], ["people", "People"], ["either", "Either one"]];
 const ALARM_STATES = [
   ["armed_away", "Armed away"],
   ["armed_night", "Armed night"],
@@ -666,7 +666,12 @@ class LightsSimulatorPanel extends HTMLElement {
   _rhythmTab() {
     const r = this._data.settings;
     const rhythmCfg = r.rhythm;
-    const alarms = this._entities((e) => e.entity_id.startsWith("alarm_control_panel."));
+    const own = new Set(this._data.entities.map((e) => e.entity_id));
+    const rank = (id) => ["alarm_control_panel", "input_boolean", "switch", "binary_sensor"].indexOf(id.split(".")[0]);
+    const alarms = this._entities((e) => rank(e.entity_id) >= 0 && !own.has(e.entity_id))
+      .sort((a, b) => rank(a[0]) - rank(b[0]))
+      .map(([id, name]) => [id, rank(id) ? `${name} (${id})` : name]);
+    const isSwitch = rank(r.alarm || "") > 0;
     const people = this._entities((e) => e.entity_id.startsWith("person."));
     const withAlarm = r.trigger !== "people";
     const withPeople = r.trigger !== "alarm";
@@ -677,12 +682,14 @@ class LightsSimulatorPanel extends HTMLElement {
         <h3>The house is empty when…</h3>
         ${this._segment("general", "trigger", TRIGGERS, r.trigger, "Trigger")}
         ${withAlarm ? `
-          <div class="row"><label for="alarm">Alarm</label>${this._select('id="alarm" data-section="general" data-key="alarm"', alarms, r.alarm, "Choose…")}</div>
+          <div class="row"><label for="alarm">Alarm or switch</label>${this._select('id="alarm" data-section="general" data-key="alarm"', alarms, r.alarm, "Choose…")}</div>
+          ${isSwitch ? `<div class="k small">Counts as “away” when it is</div>${this._segment("general", "switch_away", [["on", "On"], ["off", "Off"]], r.switch_away, "Counts as away")}` : `
           <div class="k small">States that count as “away”</div>
           <div class="chips">${ALARM_STATES.map(([v, l]) => {
             const on = (r.away_states || []).includes(v);
             return `<button type="button" class="chip ${on ? "on" : ""}" aria-pressed="${on}" data-action="list" data-section="general" data-key="away_states" data-value="${v}">${l}</button>`;
-          }).join("")}</div>` : ""}
+          }).join("")}</div>
+          <div class="info">If the alarm goes off, the simulation continues.</div>`}` : ""}
         ${withPeople ? `
           <div class="k small">People (everyone away = house empty)</div>
           <div class="chips">${people.map(([v, l]) => {

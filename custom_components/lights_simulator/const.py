@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lights_simulator"
-VERSION = "2026.12.3"
+VERSION = "2026.12.4"
 DEVICE_NAME = "Lights Simulator"
 
 PANEL_URL = "lights-simulator"
@@ -34,6 +34,11 @@ BOUNDARIES = [BOUNDARY_SUN, BOUNDARY_FIXED, BOUNDARY_LUX]
 TRIGGER_ALARM = "alarm"
 TRIGGER_PEOPLE = "people"
 TRIGGER_EITHER = "either"
+# Entities that can trigger Auto mode in place of an alarm: they are simply on or off
+SWITCH_DOMAINS = ["input_boolean", "switch", "binary_sensor"]
+ALARM_DOMAINS = ["alarm_control_panel", *SWITCH_DOMAINS]
+# Someone is entering or the alarm went off: this says nothing about who is home
+ALARM_UNDECIDED = ["pending", "triggered"]
 TRIGGERS = [TRIGGER_ALARM, TRIGGER_PEOPLE, TRIGGER_EITHER]
 
 IF_LIT_OTHER = "other"
@@ -104,6 +109,7 @@ def default_settings() -> dict:
         "trigger": TRIGGER_ALARM,
         "alarm": None,
         "away_states": ["armed_away"],
+        "switch_away": "on",
         "people": [],
         "empty_delay": 5,
         "show_in_sidebar": True,

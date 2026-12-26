@@ -26,6 +26,8 @@ from . import logic
 from .config import normalize_settings
 from .const import (
     BOUNDARY_LUX,
+    ALARM_UNDECIDED,
+    SWITCH_DOMAINS,
     TRIGGER_ALARM,
     TRIGGER_EITHER,
     TRIGGER_PEOPLE,
@@ -251,11 +253,15 @@ class Engine:
         self._notify()
 
     def _alarm_away(self) -> bool | None:
-        """Is the alarm armed away? None if it does not respond."""
+        """Does the alarm (or the switch used in its place) say "away"? None if it cannot tell."""
         r = self.settings
         alarm = r.get("alarm")
         state = self.hass.states.get(alarm) if alarm else None
         if state is None or state.state in UNAVAILABLE:
+            return None
+        if state.domain in SWITCH_DOMAINS:
+            return state.state == r.get("switch_away", "on")
+        if state.state in ALARM_UNDECIDED:
             return None
         return state.state in (r.get("away_states") or [])
 
@@ -299,11 +305,16 @@ class Engine:
 
     def auto_condition(self) -> str:
         """What triggers Auto mode, in plain words."""
+        r = self.settings
+        alarm = "alarm is armed"
+        entity_id = r.get("alarm") or ""
+        if entity_id.split(".", 1)[0] in SWITCH_DOMAINS:
+            state = self.hass.states.get(entity_id)
+            alarm = f"{state.name if state else entity_id} is {r.get('switch_away', 'on')}"
         return {
-            TRIGGER_ALARM: "if alarm is armed",
             TRIGGER_PEOPLE: "if everyone is away",
-            TRIGGER_EITHER: "if alarm is armed or everyone is away",
-        }.get(self.settings.get("trigger", TRIGGER_ALARM), "if alarm is armed")
+            TRIGGER_EITHER: f"if {alarm} or everyone is away",
+        }.get(r.get("trigger", TRIGGER_ALARM), f"if {alarm}")
 
     def _lux_value(self, entity_id: str | None) -> float | None:
         if not entity_id:

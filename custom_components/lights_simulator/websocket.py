@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import slugify
 
 from .const import (
+    ALARM_DOMAINS,
     BOUNDARIES,
     DOMAIN,
     IF_LIT,
@@ -28,7 +29,7 @@ from .const import (
 from .engine import Engine
 
 SIMPLE_SECTIONS = {"evening", "morning", "rhythm"}
-GENERAL_KEYS = {"trigger", "alarm", "away_states", "people", "empty_delay", "show_in_sidebar"}
+GENERAL_KEYS = {"trigger", "alarm", "away_states", "switch_away", "people", "empty_delay", "show_in_sidebar"}
 LIGHT_RELOAD_KEYS = ("entity_id", "name", "sensor")
 CLEARABLE = {"alarm", "lux_sensor"}  # settings that can be cleared (None)
 MINIMUMS = {
@@ -56,6 +57,10 @@ def _clean_values(section: str, values: dict) -> dict:
             continue
         if key == "trigger" and val not in TRIGGERS:
             raise vol.Invalid("Invalid trigger")
+        if key == "alarm" and str(val).split(".", 1)[0] not in ALARM_DOMAINS:
+            raise vol.Invalid("The entity must be an alarm, a helper (input_boolean), a switch or a binary sensor")
+        if key == "switch_away" and val not in ("on", "off"):
+            raise vol.Invalid("Invalid switch_away")
         if key in ("start_mode", "end_mode") and val not in BOUNDARIES:
             raise vol.Invalid(f"Invalid {key}")
         if isinstance(default, bool):
@@ -159,6 +164,10 @@ async def ws_settings(hass: HomeAssistant, connection, msg: dict) -> None:
         values = _clean_values(msg["section"], msg["values"])
     except (vol.Invalid, ValueError, TypeError) as err:
         connection.send_error(msg["id"], "invalid", str(err))
+        return
+    own = er.async_get(hass).async_get(values.get("alarm") or "")
+    if own is not None and own.platform == DOMAIN:
+        connection.send_error(msg["id"], "invalid", "Lights Simulator cannot be triggered by its own entities")
         return
     if msg["section"] == "general":
         settings.update(values)
