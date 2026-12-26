@@ -15,7 +15,7 @@ Presence simulation for Home Assistant: while the house is empty, Lights Simulat
 
 ## Features
 
-- **Trigger**: alarm (choose which states count as "away"), every selected person away, or either one, with a delay before the house is considered empty.
+- **Trigger**: alarm (choose which states count as "away") or a helper (`input_boolean`), switch or binary sensor (away when on or off), every selected person away, or either one, with a delay before the house is considered empty.
 - **Modes**: Off, Auto, Forced.
 - **Evening window**: starts at sunset ± minutes, at a fixed time, or when outdoor light drops below a threshold; ends at an average time ± a random variation drawn each evening; selectable days.
 - **Morning window** (optional): starts at an average time ± a random variation drawn each morning; ends at sunrise ± minutes, at a fixed time, or when light rises above a threshold; selectable days.
@@ -65,7 +65,7 @@ Everything else is set in the **Lights Simulator** sidebar panel. Every Home Ass
 | Time windows | Evening and morning windows: Sun / Fixed time / Brightness, average times and variation, days |
 | Lights | One row per light; light form: profile, random brightness, light sensor, threshold, behavior if the room is lit, actions, coming home at night; Test button |
 | Profiles | On time, pause, period in the evening and in the morning, counting toward the maximum; preview of the next periods |
-| Rhythm | Trigger (alarm, people), minimum and maximum number of simultaneous lights, light check |
+| Rhythm | Trigger (alarm or switch, people), minimum and maximum number of simultaneous lights, light check |
 | Entities | The created entities with their state |
 | Backup | Create, restore, download or delete a backup; download or import a file |
 
@@ -84,6 +84,10 @@ For the evening and for the morning, a profile applies during the *whole window*
 Lights that do not count toward the maximum can always turn on and do not take a place from the others.
 
 When updating from version 2026.12.1 or earlier, the former weights and the common rhythm are converted into profiles. The `number.…_weight` entities are removed.
+
+### Alarm
+
+While the alarm reports `pending` (entry delay) or `triggered`, the simulator keeps its previous state: a running simulation continues even if the alarm goes off. It stops when the alarm is disarmed.
 
 ## Screenshots
 

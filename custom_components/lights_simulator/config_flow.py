@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 from homeassistant.util import slugify
 
-from .const import TRIGGER_ALARM, TRIGGER_EITHER, TRIGGER_PEOPLE, TRIGGERS, DOMAIN, DEVICE_NAME, default_light, default_settings
+from .const import ALARM_DOMAINS, TRIGGER_ALARM, TRIGGER_EITHER, TRIGGER_PEOPLE, TRIGGERS, DOMAIN, DEVICE_NAME, default_light, default_settings
 
 
 def lights_from_entities(hass: HomeAssistant, entities: list[str]) -> list[dict]:
@@ -69,7 +69,7 @@ class LightsSimulatorConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             ),
             vol.Optional("alarm"): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain="alarm_control_panel")
+                selector.EntitySelectorConfig(domain=ALARM_DOMAINS)
             ),
             vol.Optional("people"): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="person", multiple=True)
