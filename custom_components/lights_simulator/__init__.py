@@ -1,4 +1,4 @@
-"""Lights Simulator : simulation de présence par les lumières."""
+"""Lights Simulator: presence simulation using lights."""
 
 from __future__ import annotations
 
@@ -19,62 +19,62 @@ from .const import (
     STATIC_URL,
     VERSION,
 )
-from .engine import Moteur
-from .panneau import async_installer_panneau, async_retirer_panneau
+from .engine import Engine
+from .panel import async_install_panel, async_uninstall_panel
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.NUMBER, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
-CLE_FRONTEND = f"{DOMAIN}_frontend"
+FRONTEND_KEY = f"{DOMAIN}_frontend"
 
 _LOGGER = logging.getLogger(__name__)
 
 
-async def _preparer_frontend(hass: HomeAssistant) -> None:
-    """Fichiers du panneau et de la carte (une seule fois par démarrage de HA)."""
-    if hass.data.get(CLE_FRONTEND):
+async def _prepare_frontend(hass: HomeAssistant) -> None:
+    """Panel and card files (only once per HA start)."""
+    if hass.data.get(FRONTEND_KEY):
         return
-    dossier = Path(__file__).parent / "frontend"
+    folder = Path(__file__).parent / "frontend"
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(STATIC_URL, str(dossier), False)]
+        [StaticPathConfig(STATIC_URL, str(folder), False)]
     )
     add_extra_js_url(hass, f"{STATIC_URL}/{CARD_ELEMENT}.js?v={VERSION}")
-    websocket.async_enregistrer(hass)
-    hass.data[CLE_FRONTEND] = True
+    websocket.async_register(hass)
+    hass.data[FRONTEND_KEY] = True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Démarre le simulateur."""
-    await _preparer_frontend(hass)
-    moteur = Moteur(hass, entry)
-    await moteur.async_demarrer()
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = moteur
+    """Start the simulator."""
+    await _prepare_frontend(hass)
+    engine = Engine(hass, entry)
+    await engine.async_start()
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = engine
 
-    await async_installer_panneau(hass, entry)
-    # Options modifiées (panneau ou bouton « Configurer ») : la barre latérale suit
-    entry.async_on_unload(entry.add_update_listener(_options_modifiees))
+    await async_install_panel(hass, entry)
+    # Options changed (panel or "Configure" button): the sidebar follows
+    entry.async_on_unload(entry.add_update_listener(_options_changed))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
-async def _options_modifiees(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Affiche ou masque le panneau dans la barre latérale si le réglage a changé."""
-    await async_installer_panneau(hass, entry)
+async def _options_changed(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Show or hide the panel in the sidebar if the setting changed."""
+    await async_install_panel(hass, entry)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Arrête le simulateur sans toucher aux lampes (elles reprennent au rechargement)."""
+    """Stop the simulator without touching the lights (they resume on reload)."""
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
-        moteur: Moteur = hass.data[DOMAIN].pop(entry.entry_id)
-        await moteur.async_arreter()
-        async_retirer_panneau(hass)
+        engine: Engine = hass.data[DOMAIN].pop(entry.entry_id)
+        await engine.async_stop()
+        async_uninstall_panel(hass)
     return ok
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Suppression : éteint les lampes encore allumées par le simulateur et efface son état."""
+    """Removal: turn off lights still on because of the simulator and delete its state."""
     store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}")
-    donnees = await store.async_load() or {}
-    for entity_id in donnees.get("allumees", {}):
+    data = await store.async_load() or {}
+    for entity_id in data.get("active_lights", {}):
         try:
             await hass.services.async_call("light", "turn_off", {"entity_id": entity_id}, blocking=True)
         except Exception as err:  # noqa: BLE001

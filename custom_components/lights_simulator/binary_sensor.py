@@ -1,4 +1,4 @@
-"""Capteurs binaires : simulation en cours, maison vide, plage, pièce éclairée."""
+"""Binary sensors: simulation running, house empty, time window, room lit."""
 
 from __future__ import annotations
 
@@ -8,55 +8,55 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .entity import EntiteLampe, EntiteSimulateur
+from .entity import SimulatorLightEntity, SimulatorEntity
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, ajouter: AddEntitiesCallback) -> None:
-    moteur = hass.data[DOMAIN][entry.entry_id]
-    entites: list = [
-        Indicateur(moteur, "actif", "Running", "mdi:home-lightbulb", lambda m: m.actif),
-        Indicateur(moteur, "maison_vide", "House empty", "mdi:home-export-outline", lambda m: m.vide),
-        Indicateur(moteur, "plage", "Time window", "mdi:clock-time-eight-outline", lambda m: m.plage),
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add_entities: AddEntitiesCallback) -> None:
+    engine = hass.data[DOMAIN][entry.entry_id]
+    entities: list = [
+        Indicator(engine, "active", "Running", "mdi:home-lightbulb", lambda m: m.active),
+        Indicator(engine, "house_empty", "House empty", "mdi:home-export-outline", lambda m: m.empty),
+        Indicator(engine, "in_window", "Time window", "mdi:clock-time-eight-outline", lambda m: m.in_window),
     ]
-    entites += [Eclairee(moteur, l) for l in moteur.reglages["lampes"] if l.get("capteur")]
-    ajouter(entites)
+    entities += [RoomLit(engine, l) for l in engine.settings["lights"] if l.get("sensor")]
+    add_entities(entities)
 
 
-class Indicateur(EntiteSimulateur, BinarySensorEntity):
-    """État général du simulateur."""
+class Indicator(SimulatorEntity, BinarySensorEntity):
+    """General state of the simulator."""
 
-    def __init__(self, moteur, cle, nom, icone, lecture) -> None:
-        super().__init__(moteur, cle, nom)
-        self._attr_icon = icone
-        self._lecture = lecture
+    def __init__(self, engine, key, name, icon, reader) -> None:
+        super().__init__(engine, key, name)
+        self._attr_icon = icon
+        self._reader = reader
 
     @property
     def is_on(self) -> bool:
-        return bool(self._lecture(self.moteur))
+        return bool(self._reader(self.engine))
 
 
-class Eclairee(EntiteLampe, BinarySensorEntity):
-    """La pièce de la lampe est-elle déjà éclairée (selon son capteur et son seuil) ?"""
+class RoomLit(SimulatorLightEntity, BinarySensorEntity):
+    """Is the light's room already lit (based on its sensor and threshold)?"""
 
     _attr_device_class = BinarySensorDeviceClass.LIGHT
 
-    def __init__(self, moteur, lampe: dict) -> None:
-        super().__init__(moteur, lampe, "eclairee", f"{lampe['nom']} room lit")
+    def __init__(self, engine, light: dict) -> None:
+        super().__init__(engine, light, "lit", f"{light['name']} room lit")
 
     @property
     def available(self) -> bool:
-        lampe = self.lampe
-        return bool(lampe and self.moteur._valeur_lux(lampe.get("capteur")) is not None)
+        light = self.light
+        return bool(light and self.engine._lux_value(light.get("sensor")) is not None)
 
     @property
     def is_on(self) -> bool | None:
-        lampe = self.lampe
-        if not lampe:
+        light = self.light
+        if not light:
             return None
-        lux = self.moteur._valeur_lux(lampe.get("capteur"))
-        return None if lux is None else lux >= float(lampe.get("seuil", 50))
+        lux = self.engine._lux_value(light.get("sensor"))
+        return None if lux is None else lux >= float(light.get("threshold", 50))
 
     @property
     def extra_state_attributes(self) -> dict:
-        lampe = self.lampe or {}
-        return {"capteur": lampe.get("capteur"), "seuil_lx": lampe.get("seuil")}
+        light = self.light or {}
+        return {"sensor": light.get("sensor"), "threshold_lx": light.get("threshold")}

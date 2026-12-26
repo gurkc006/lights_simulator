@@ -5,23 +5,21 @@
         "title": "Lights Simulator",
         "description": "Randomly turns your lights on and off while the house is empty. Time windows, rhythm, light sensors and backups are set afterwards in the “Lights Simulator” panel.",
         "data": {
-          "declencheur": "What triggers Auto mode",
-          "alarme": "Alarm",
-          "personnes": "People",
-          "lampes": "Lights to use",
-          "importer": "Import my current settings (“Simulateur présence” helpers)"
+          "trigger": "What triggers Auto mode",
+          "alarm": "Alarm",
+          "people": "People",
+          "lights": "Lights to use"
         },
         "data_description": {
-          "alarme": "Used when the alarm triggers the simulation.",
-          "personnes": "Used when presence triggers the simulation: the house is empty when everyone is away.",
-          "importer": "Imports windows, days, rhythm, weights and mode. Existing helpers are neither changed nor removed."
+          "alarm": "Used when the alarm triggers the simulation.",
+          "people": "Used when presence triggers the simulation: the house is empty when everyone is away."
         }
       }
     },
     "error": {
-      "alarme_requise": "Choose the alarm.",
-      "personnes_requises": "Choose at least one person.",
-      "lampes_requises": "Choose at least one light."
+      "alarm_required": "Choose the alarm.",
+      "people_required": "Choose at least one person.",
+      "lights_required": "Choose at least one light."
     },
     "abort": {
       "already_configured": "Lights Simulator is already set up.",
@@ -29,11 +27,11 @@
     }
   },
   "selector": {
-    "declencheur": {
+    "trigger": {
       "options": {
-        "alarme": "The alarm is armed away",
-        "personnes": "Everyone is away",
-        "les_deux": "Either one"
+        "alarm": "The alarm is armed away",
+        "people": "Everyone is away",
+        "either": "Either one"
       }
     }
   },
@@ -43,7 +41,7 @@
         "title": "Lights Simulator",
         "description": "**[Open Lights Simulator settings](/lights-simulator)**\n\nSimulator settings are made in this panel. When hidden from the sidebar, it stays reachable through this link, the Lights Simulator device's \"Visit\" link, the Lovelace card (\"Open settings\" button) or at /lights-simulator.",
         "data": {
-          "barre_laterale": "Show Lights Simulator in the sidebar"
+          "show_in_sidebar": "Show Lights Simulator in the sidebar"
         }
       }
     }

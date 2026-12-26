@@ -1,4 +1,4 @@
-"""Capteurs : état, démarrage, fin, lampes allumées, journal, soleil."""
+"""Sensors: status, start, end, lights on, log, sun."""
 
 from __future__ import annotations
 
@@ -12,84 +12,84 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .entity import EntiteSimulateur
+from .entity import SimulatorEntity
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, ajouter: AddEntitiesCallback) -> None:
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add_entities: AddEntitiesCallback) -> None:
     m = hass.data[DOMAIN][entry.entry_id]
-    ajouter([
-        Texte(m, "etat", "Status", "mdi:home-lightbulb-outline", lambda m: m.texte_etat()),
-        Texte(m, "demarrage", "Start", "mdi:clock-start", lambda m: m.texte_demarrage()),
-        FinCeSoir(m),
-        LampesAllumees(m),
-        DerniereAction(m),
-        Texte(m, "lever_du_soleil", "Sunrise", "mdi:weather-sunset-up",
-              lambda m: m.texte_soleil(SUN_EVENT_SUNRISE)),
-        Texte(m, "coucher_du_soleil", "Sunset", "mdi:weather-sunset-down",
-              lambda m: m.texte_soleil(SUN_EVENT_SUNSET)),
+    add_entities([
+        TextSensor(m, "state", "Status", "mdi:home-lightbulb-outline", lambda m: m.state_text()),
+        TextSensor(m, "start", "Start", "mdi:clock-start", lambda m: m.start_text()),
+        EndTonight(m),
+        LightsOn(m),
+        LastAction(m),
+        TextSensor(m, "sunrise", "Sunrise", "mdi:weather-sunset-up",
+              lambda m: m.sun_text(SUN_EVENT_SUNRISE)),
+        TextSensor(m, "sunset", "Sunset", "mdi:weather-sunset-down",
+              lambda m: m.sun_text(SUN_EVENT_SUNSET)),
     ])
 
 
-class Texte(EntiteSimulateur, SensorEntity):
-    """Capteur texte calculé par le moteur."""
+class TextSensor(SimulatorEntity, SensorEntity):
+    """Text sensor computed by the engine."""
 
-    def __init__(self, moteur, cle, nom, icone, lecture) -> None:
-        super().__init__(moteur, cle, nom)
-        self._attr_icon = icone
-        self._lecture = lecture
+    def __init__(self, engine, key, name, icon, reader) -> None:
+        super().__init__(engine, key, name)
+        self._attr_icon = icon
+        self._reader = reader
 
     @property
     def native_value(self) -> str:
-        return str(self._lecture(self.moteur))[:255]
+        return str(self._reader(self.engine))[:255]
 
 
-class FinCeSoir(EntiteSimulateur, SensorEntity):
-    """Fin tirée au hasard pour la soirée."""
+class EndTonight(SimulatorEntity, SensorEntity):
+    """End drawn at random for the evening."""
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_icon = "mdi:clock-end"
 
-    def __init__(self, moteur) -> None:
-        super().__init__(moteur, "fin_ce_soir", "End tonight")
+    def __init__(self, engine) -> None:
+        super().__init__(engine, "end_tonight", "End tonight")
 
     @property
     def native_value(self) -> datetime | None:
-        return self.moteur._fin_soir_affichee(dt_util.now())
+        return self.engine._displayed_evening_end(dt_util.now())
 
 
-class LampesAllumees(EntiteSimulateur, SensorEntity):
-    """Lampes allumées par le simulateur et temps restant (pour un badge)."""
+class LightsOn(SimulatorEntity, SensorEntity):
+    """Lights turned on by the simulator and remaining time (for a badge)."""
 
     _attr_icon = "mdi:lightbulb-group"
 
-    def __init__(self, moteur) -> None:
-        super().__init__(moteur, "lampes_allumees", "Lights on")
+    def __init__(self, engine) -> None:
+        super().__init__(engine, "lit_lights", "Lights on")
 
     @property
     def native_value(self) -> str:
-        return self.moteur.texte_lampes()[:255]
+        return self.engine.lights_text()[:255]
 
     @property
     def extra_state_attributes(self) -> dict:
-        return {"lampes": self.moteur.lampes_allumees(), "nombre": len(self.moteur.allumees)}
+        return {"lights": self.engine.lit_lights(), "count": len(self.engine.active_lights)}
 
 
-class DerniereAction(EntiteSimulateur, SensorEntity):
-    """Dernière ligne du journal (les 10 dernières en attribut)."""
+class LastAction(SimulatorEntity, SensorEntity):
+    """Last log line (the last 10 as an attribute)."""
 
     _attr_icon = "mdi:text-box-outline"
 
-    def __init__(self, moteur) -> None:
-        super().__init__(moteur, "derniere_action", "Last action")
+    def __init__(self, engine) -> None:
+        super().__init__(engine, "last_action", "Last action")
 
     @property
     def native_value(self) -> str | None:
-        if not self.moteur.journal:
+        if not self.engine.log:
             return None
-        ligne = self.moteur.journal[0]
-        heure = dt_util.as_local(dt_util.parse_datetime(ligne["t"])).strftime("%H:%M")
-        return f"{heure} · {ligne['texte']}"[:255]
+        line = self.engine.log[0]
+        clock_time = dt_util.as_local(dt_util.parse_datetime(line["t"])).strftime("%H:%M")
+        return f"{clock_time} · {line['text']}"[:255]
 
     @property
     def extra_state_attributes(self) -> dict:
-        return {"journal": self.moteur.journal[:10]}
+        return {"log": self.engine.log[:10]}
