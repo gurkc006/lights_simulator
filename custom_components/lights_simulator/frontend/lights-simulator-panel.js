@@ -728,6 +728,8 @@ class LightsSimulatorPanel extends HTMLElement {
         ${this._field("Minimum lights on at the same time", "rhythm", "min_simultaneous", "number", rhythmCfg.min_simultaneous)}
         ${this._field("Maximum lights on at the same time", "rhythm", "max_simultaneous", "number", rhythmCfg.max_simultaneous)}
         ${this._info("0 = no minimum. All lights of the simulator that are on count toward the minimum. It can only be kept while enough lights are available: in the period of their profile, responding and in a dark room.")}
+        ${this._switch("Also control lights that are already on when the simulation starts", "rhythm", "take_over", rhythmCfg.take_over)}
+        ${this._info("They then follow their profile and are turned off by the simulator, also when someone returns. Lights beyond the maximum or outside the period of their profile go off within 10 minutes. Without this option, such lights are left alone until someone turns them off.")}
       </section>
       <section class="card">
         <h2>Light check</h2>

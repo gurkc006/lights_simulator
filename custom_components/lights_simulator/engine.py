@@ -250,6 +250,8 @@ class Engine:
             self.failures = {e: t for e, t in self.failures.items() if t > ts}
 
             if active:
+                if starting:
+                    self._take_over_lights(now)
                 await self._turn_off_lit_rooms()
                 await self._run_lights(now, starting)
             self._save()
@@ -534,6 +536,41 @@ class Engine:
         self._schedule_turn_off(light["entity_id"], end)
         self._record(f"{light['name']}: stays on for {duration} min more (minimum number of lights)")
         return True
+
+    def _take_over_lights(self, now: datetime) -> None:
+        """At the start of a simulation, control the lights that are already on (if this is wanted).
+
+        They stay on for an on time of their profile. Lights beyond the maximum, and lights
+        whose profile does not apply now, go off after a few minutes.
+        """
+        r = self.settings
+        if not r["rhythm"].get("take_over"):
+            return
+        periods, profiles = self._open_periods(now, r), self._profiles(r)
+        lit = [
+            l for l in r["lights"]
+            if l.get("enabled") and self._is_on(l["entity_id"]) and l["entity_id"] not in self.active_lights
+        ]
+        self.rng.shuffle(lit)
+        free = int(r["rhythm"].get("max_simultaneous", 1)) - sum(
+            1 for l in r["lights"] if l["entity_id"] in self.active_lights and profiles[l["profile"]]["counts"]
+        )
+        for light in lit:
+            entity_id = light["entity_id"]
+            profile = profiles[light["profile"]]
+            period = periods.get(light["profile"])
+            keep = period is not None and (not profile["counts"] or free > 0)
+            if keep:
+                free -= 1 if profile["counts"] else 0
+                duration = logic.draw_between(profile["on_min"], profile["on_max"], self.rng)
+                duration = max(1, logic.cap_duration(duration, period[1], now, self.rng))
+            else:
+                duration = self.rng.randint(1, 10)
+            end = now.timestamp() + duration * 60
+            self.active_lights[entity_id] = end
+            self._run_started(entity_id)
+            self._schedule_turn_off(entity_id, end)
+            self._record(f"{light['name']}: already on, " + ("stays on" if keep else "goes off") + f" {'for' if keep else 'in'} {duration} min")
 
     async def _run_lights(self, now: datetime, starting: bool) -> None:
         """Every light follows its own profile: on, pause, on… Turns on at most one light per call."""
