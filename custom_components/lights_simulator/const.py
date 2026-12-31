@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "lights_simulator"
-VERSION = "2026.12.5"
+VERSION = "2026.12.6"
 DEVICE_NAME = "Lights Simulator"
 
 PANEL_URL = "lights-simulator"
@@ -141,6 +141,7 @@ def default_settings() -> dict:
         "rhythm": {
             "min_simultaneous": 0,
             "max_simultaneous": 2,
+            "take_over": False,
             "confirmation_s": 15,
             "cooldown_min": 30,
         },
